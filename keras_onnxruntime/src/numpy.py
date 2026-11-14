@@ -4,6 +4,7 @@ import string
 import numpy as np
 from keras.src.backend.common import dtypes
 from keras.src.backend.common import standardize_dtype
+from keras.src.backend.common.backend_utils import canonicalize_axis
 from keras.src.backend.config import floatx
 
 from . import core
@@ -434,8 +435,32 @@ def min(x, axis=None, keepdims=False, initial=None):
     return _extreme(np.min, "Min", x, axis, keepdims, initial)
 
 def reshape(x, new_shape):
-    if tracing.is_symbolic(x):
-        dims = _unpack_dims(new_shape)
+    raw_dims = _unpack_dims(new_shape)
+    if tracing.any_symbolic(x, raw_dims):
+        x_t = x if tracing.is_symbolic(x) else _as_eager_tensor(x)
+        x_dtype = standardize_dtype(x_t.dtype)
+        none_positions = [i for i, d in enumerate(raw_dims) if d is None]
+        has_explicit_neg_one = any(
+            d is not None and not tracing.is_symbolic(d) and int(d) == -1
+            for d in raw_dims
+        )
+        dims = list(raw_dims)
+        if (
+            len(none_positions) == 1
+            and not has_explicit_neg_one
+            and (none_positions[0] >= x_t.ndim or x_t.shape[none_positions[0]] is not None)
+        ):
+            dims[none_positions[0]] = -1
+        elif none_positions:
+            x_rt_shape = core.shape(x_t)
+            for pos in none_positions:
+                if pos < x_t.ndim and x_t.shape[pos] is None:
+                    dims[pos] = x_rt_shape[pos]
+                else:
+                    raise ValueError(
+                        f"Cannot infer `None` at axis {pos} in reshape target "
+                        f"{raw_dims} for input shape {x_t.shape}."
+                    )
         has_neg_one = any(not tracing.is_symbolic(d) and int(d) == -1 for d in dims)
         attrs = {} if has_neg_one else {"allowzero": 1}
         if not tracing.any_symbolic(dims):
@@ -443,13 +468,13 @@ def reshape(x, new_shape):
                 raise ValueError(
                     f"Cannot infer `-1` in reshape target {dims} containing 0."
                 )
-            spec = tracing.keras_spec("numpy", "Reshape", x, newshape=tuple(dims))
-            return tracing.emit("Reshape", [x, _shape_tensor(dims)], spec, **attrs)
+            spec = tracing.keras_spec("numpy", "Reshape", x_t, newshape=tuple(dims))
+            return tracing.emit("Reshape", [x_t, _shape_tensor(dims)], spec, **attrs)
         static = [None if tracing.is_symbolic(d) or int(d) == -1 else int(d) for d in dims]
         return tracing.emit(
             "Reshape",
-            [x, _shape_tensor(dims)],
-            tracing.ONNXKerasTensor(static, x.dtype),
+            [x_t, _shape_tensor(dims)],
+            tracing.ONNXKerasTensor(static, x_dtype),
             **attrs,
         )
     return np.reshape(x, new_shape)
@@ -524,7 +549,7 @@ def squeeze(x, axis=None):
         if axes is not None:
             inputs.append(tracing.constant(axes, "int64"))
         return tracing.emit("Squeeze", inputs, spec)
-    return np.squeeze(x, axis=axis)
+    return np.squeeze(x, axis=_np_axis(axis))
 
 def _canonicalize_einsum_equation(subscripts):
     """Materializes implicit `->` outputs and remaps labels to lowercase `a..z`."""
@@ -929,5 +954,149 @@ def zeros_like(x, dtype=None):
 
 def ones_like(x, dtype=None):
     return full_like(x, 1, dtype=dtype)
+
+def take(x, indices, axis=None):
+    if tracing.any_symbolic(x, indices):
+        x_t = x if tracing.is_symbolic(x) else _as_eager_tensor(x)
+        idx_t = indices if tracing.is_symbolic(indices) else np.asarray(indices)
+        idx_dtype = standardize_dtype(idx_t.dtype)
+        if "int" not in idx_dtype:
+            raise TypeError(
+                f"`take` indices must have an integer dtype, got {idx_dtype}."
+            )
+        if axis is None:
+            x_src = (
+                reshape(x_t, (-1,))
+                if tracing.is_symbolic(x_t)
+                else x_t.reshape(-1)
+            )
+            ax = 0
+            out_shape = tuple(idx_t.shape)
+        else:
+            x_src = x_t
+            ax = canonicalize_axis(int(axis), x_t.ndim)
+            out_shape = (
+                tuple(x_t.shape[:ax])
+                + tuple(idx_t.shape)
+                + tuple(x_t.shape[ax + 1 :])
+            )
+        spec = tracing.ONNXKerasTensor(out_shape, standardize_dtype(x_t.dtype))
+        return tracing.emit(
+            "Gather", [x_src, tracing.as_input(idx_t, "int64")], spec, axis=ax
+        )
+    x_arr = _as_eager_tensor(x)
+    idx_arr = np.asarray(indices)
+    idx_dtype = standardize_dtype(idx_arr.dtype)
+    if "int" not in idx_dtype:
+        raise TypeError(
+            f"`take` indices must have an integer dtype, got {idx_dtype}."
+        )
+    return np.asarray(np.take(x_arr, idx_arr, axis=axis), dtype=x_arr.dtype)
+
+def _normalize_pad_width(pad_width, ndim):
+    if isinstance(pad_width, (int, np.integer)):
+        pairs = [(int(pad_width), int(pad_width))] * ndim
+    else:
+        seq = list(pad_width)
+        if not seq:
+            if ndim == 0:
+                return []
+            raise ValueError(
+                f"`pad_width` must match tensor rank {ndim}, got {pad_width}."
+            )
+        if isinstance(seq[0], (int, np.integer)):
+            if len(seq) == 1:
+                pairs = [(int(seq[0]), int(seq[0]))] * ndim
+            elif len(seq) == 2:
+                pairs = [(int(seq[0]), int(seq[1]))] * ndim
+            else:
+                raise ValueError(
+                    "`pad_width` flat sequence must have length 1 or 2, "
+                    f"got {pad_width}."
+                )
+        else:
+            norm = []
+            for pw in seq:
+                pw_seq = list(pw)
+                if len(pw_seq) == 1:
+                    norm.append((int(pw_seq[0]), int(pw_seq[0])))
+                elif len(pw_seq) == 2:
+                    norm.append((int(pw_seq[0]), int(pw_seq[1])))
+                else:
+                    raise ValueError(
+                        "`pad_width` entries must have length 1 or 2, "
+                        f"got {pad_width}."
+                    )
+            if len(norm) == 1:
+                pairs = norm * ndim
+            elif len(norm) == ndim:
+                pairs = norm
+            else:
+                raise ValueError(
+                    "`pad_width` must have the same length as `x.shape`. "
+                    f"Received pad_width={pad_width} for rank {ndim}."
+                )
+    if any(b < 0 or a < 0 for b, a in pairs):
+        raise ValueError(
+            f"`pad_width` cannot contain negative values, got {pad_width}."
+        )
+    return pairs
+
+def pad(x, pad_width, mode="constant", constant_values=None):
+    if constant_values is not None and mode != "constant":
+        raise ValueError(
+            "Argument `constant_values` can only be provided when "
+            f"`mode == 'constant'`. Received: mode={mode}"
+        )
+    if tracing.any_symbolic(x, constant_values):
+        if mode not in ("constant", "reflect", "edge"):
+            raise NotImplementedError(
+                f"`pad` with mode={mode!r} is not implemented yet for the "
+                "onnxruntime backend."
+            )
+        x_t = x if tracing.is_symbolic(x) else _as_eager_tensor(x)
+        pairs = _normalize_pad_width(pad_width, x_t.ndim)
+        if x_t.ndim == 0:
+            return x_t if tracing.is_symbolic(x_t) else core.convert_to_tensor(x_t)
+        x_dtype = standardize_dtype(x_t.dtype)
+        pads_1d = [b for b, _ in pairs] + [a for _, a in pairs]
+        out_shape = tuple(
+            None if d is None else d + b + a
+            for d, (b, a) in zip(x_t.shape, pairs)
+        )
+        inputs = [x_t, tracing.constant(pads_1d, "int64")]
+        if mode == "constant" and constant_values is not None:
+            inputs.append(reshape(tracing.as_input(constant_values, x_dtype), ()))
+        return tracing.emit(
+            "Pad",
+            inputs,
+            tracing.ONNXKerasTensor(out_shape, x_dtype),
+            mode=mode,
+        )
+    x_arr = _as_eager_tensor(x)
+    pairs = _normalize_pad_width(pad_width, x_arr.ndim)
+    kwargs = {}
+    if constant_values is not None:
+        kwargs["constant_values"] = np.asarray(constant_values, dtype=x_arr.dtype)
+    return np.pad(x_arr, pairs, mode=mode, **kwargs)
+
+def _mean_and_var(x, axis=None, keepdims=False):
+    x_t = x if tracing.is_symbolic(x) else _as_eager_tensor(x)
+    orig_dtype = standardize_dtype(x_t.dtype)
+    res_dtype = dtypes.promote_to_float_dtype(orig_dtype)
+    work_dtype = "float64" if res_dtype == "float64" else "float32"
+    x_w = core.cast(x_t, work_dtype) if orig_dtype != work_dtype else x_t
+    mean_keep = mean(x_w, axis=axis, keepdims=True)
+    diff = subtract(x_w, mean_keep)
+    var_out = mean(multiply(diff, diff), axis=axis, keepdims=keepdims)
+    mean_out = mean_keep if keepdims else squeeze(mean_keep, axis=axis)
+    return mean_out, var_out, res_dtype, work_dtype
+
+def var(x, axis=None, keepdims=False):
+    _, v, res_dtype, work_dtype = _mean_and_var(x, axis=axis, keepdims=keepdims)
+    return core.cast(v, res_dtype) if res_dtype != work_dtype else v
+
+def std(x, axis=None, keepdims=False):
+    return sqrt(var(x, axis=axis, keepdims=keepdims))
 
 __getattr__ = core.make_unimplemented_getattr("numpy")

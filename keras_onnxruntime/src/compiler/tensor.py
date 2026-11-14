@@ -411,6 +411,13 @@ _SUPPORTED_DTYPES = {
     "Relu": _FLOATS | {"int8", "int32", "int64"},
     "Sigmoid": _FLOATS,
     "Softmax": _FLOATS,
+    "LogSoftmax": _FLOATS,
+    "Elu": _FLOATS,
+    "Selu": _FLOATS,
+    "LeakyRelu": _FLOATS,
+    "Softplus": _FLOATS,
+    "HardSigmoid": _FLOATS,
+    "HardSwish": _FLOATS,
     "Exp": _FLOATS,
     "Log": _FLOATS,
     "Sqrt": _FLOATS,
@@ -419,6 +426,15 @@ _SUPPORTED_DTYPES = {
     "Cos": _FLOATS,
     "Tanh": _FLOATS,
     "Erf": {"float16", "float32"},
+    "Conv": {"float16", "float32"},
+    "ConvTranspose": {"float16", "float32"},
+    "MaxPool": {"int8", "uint8", "float16", "float32", "float64"},
+    "AveragePool": {"float16", "float32"},
+    "Pad": (_ALL_NUMERIC - {"int16", "uint16"}) | {"bool"},
+    "Gather": _ALL_NUMERIC | {"bool"},
+    "OneHot": {"int64", "float16", "float32"},
+    "LayerNormalization": _FLOATS,
+    "BatchNormalization": _FLOATS,
     "Add": _ALL_NUMERIC,
     "Sub": _ALL_NUMERIC,
     "Mul": _ALL_NUMERIC,
@@ -457,7 +473,12 @@ def emit_multi(op_type, inputs, specs, **attrs):
     Each spec is anything with a `shape` and a `dtype`.
     """
     supported = _SUPPORTED_DTYPES.get(op_type)
-    checked_input = inputs[1] if op_type == "Where" else inputs[0]
+    if op_type == "Where":
+        checked_input = inputs[1]
+    elif op_type == "OneHot":
+        checked_input = inputs[2]
+    else:
+        checked_input = inputs[0]
     dtype = standardize_dtype(checked_input.dtype)
     if supported is not None and dtype not in supported:
         raise NotImplementedError(
