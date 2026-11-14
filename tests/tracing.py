@@ -1,0 +1,36 @@
+"""Helper for testing the traced (ONNX) path of backend ops directly."""
+
+import numpy as np
+import onnxruntime as ort
+from keras import tree
+
+from keras_onnxruntime.src.compiler import build_model
+from keras_onnxruntime.src.compiler import placeholder
+
+
+def run_graph(inputs, outputs, arrays):
+    """Builds the graph from `inputs` to `outputs` and runs it on `arrays`.
+
+    Returns:
+        A `(results, model)` tuple: the list of output arrays and the
+        `onnx.ModelProto` that produced them.
+    """
+    model, input_names = build_model(inputs, tree.flatten(outputs))
+    session = ort.InferenceSession(model.SerializeToString())
+    feeds = {name: np.asarray(a) for name, a in zip(input_names, arrays)}
+    return session.run(None, feeds), model
+
+
+def run_traced(fn, *arrays):
+    """Traces `fn` on placeholders, then runs the graph on `arrays`.
+
+    The first dimension of every placeholder is left unknown, as it is when
+    a model is traced for `predict`.
+
+    Returns:
+        A `(results, op_types)` tuple: the flat list of output arrays and the
+        set of ONNX op types in the graph.
+    """
+    inputs = [placeholder((None,) + a.shape[1:], a.dtype) for a in arrays]
+    results, model = run_graph(inputs, fn(*inputs), arrays)
+    return results, {node.op_type for node in model.graph.node}

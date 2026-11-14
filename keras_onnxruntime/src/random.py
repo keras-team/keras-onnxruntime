@@ -1,6 +1,10 @@
 import numpy as np
 from keras.src.random.seed_generator import SeedGenerator
 from keras.src.random.seed_generator import draw_seed
+# Not used here: Keras looks `make_default_seed` up on this module by name.
+from keras.src.random.seed_generator import make_default_seed
+
+from .core import make_unimplemented_getattr
 
 def normal(shape, mean=0.0, stddev=1.0, dtype=None, seed=None):
     dtype = dtype or "float32"
@@ -24,7 +28,4 @@ def dropout(x, rate, noise_shape=None, seed=None):
     mask = rng.binomial(1, keep_prob, size=shape)
     return (x * mask) / keep_prob
 
-def __getattr__(name):
-    def dummy(*args, **kwargs):
-        pass
-    return dummy
+__getattr__ = make_unimplemented_getattr("random")
