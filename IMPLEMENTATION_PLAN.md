@@ -102,3 +102,33 @@ Let's trace what happens when a user runs `model(inputs)` with our completed bac
     *   Once the trace finishes, we build the ONNX Graph (`onnx.helper.make_graph`).
     *   We instantiate an `ort.InferenceSession(graph.SerializeToString())`.
     *   We run the session with the real data `x`, and return the numpy array result to the user!
+
+## 5. The Path to KerasHub Model Support
+
+To reach the ultimate goal of running any state-of-the-art model from KerasHub (like Llama 3, Gemma, or Whisper), the backend must systematically implement the remaining Keras operations. This is broken down into logical phases for future work:
+
+### Phase 7: Core Tensor and Shape Manipulations
+Models rely heavily on reshaping, splitting, and concatenating tensors to route data through attention heads.
+*   **Eager Ops:** `concatenate`, `stack`, `split`, `slice`, `squeeze`, `expand_dims`, `tile`, `repeat`, `cast`.
+*   **ONNX Builders:** `Concat`, `Split`, `Slice`, `Squeeze`, `Unsqueeze`, `Tile`, `Cast`.
+
+### Phase 8: Advanced Mathematical Operations
+*   **Eager Ops:** `dot`, `tensordot`, `einsum`, `clip`, `abs`, `sign`, `top_k`, and broadcasted arithmetic.
+*   **ONNX Builders:** `Einsum` (or decomposed into MatMul/Transpose operations), `Clip`, `Abs`, `Sign`, `TopK`.
+
+### Phase 9: Core Neural Network Layers (CNNs)
+*   **Eager Ops:** `conv1d`, `conv2d`, `conv3d`, `depthwise_conv2d`, `separable_conv2d`, `conv2d_transpose`, `max_pool2d`, `average_pool2d`.
+*   **ONNX Builders:** `Conv`, `ConvTranspose`, `MaxPool`, `AveragePool`. 
+*   *Critical Challenge:* Translating Keras's dynamic `padding="same"` or `"valid"` string arguments into exact integer padding arrays for ONNX nodes.
+
+### Phase 10: Normalization and Embedding (LLM Prerequisites)
+Large Language Models heavily depend on embeddings and normalizations.
+*   **Eager Ops:** `layer_normalization`, `batch_normalization`, `embedding`, `one_hot`.
+*   **ONNX Builders:** `LayerNormalization`, `BatchNormalization`, `Gather` (for embeddings).
+
+### Phase 11: KerasHub Model Validation (The Milestone)
+Once Phases 7-10 are complete, the backend will have the vocabulary required to trace massive architectures.
+1.  Write integration tests in `tests/test_kerashub.py`.
+2.  Instantiate `keras_hub.models.BertClassifier` and `keras_hub.models.GemmaCausalLM` using `keras_onnxruntime`.
+3.  Execute `.predict()` and verify output numerical parity (using `np.allclose`) against the `tensorflow` backend.
+4.  Resolve any missing operation fallbacks discovered during the execution trace of these models.
