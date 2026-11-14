@@ -1,7 +1,11 @@
 ## Description
 
-This PR introduces Continuous Integration (CI) to the repository via GitHub Actions, establishing the testing pipeline for the `keras-onnxruntime` backend.
+This PR implements the beginning of Phase 3 for the `keras-onnxruntime` backend: **Neural Network Ops**.
 
-**Changes:**
-1. **GitHub Actions Workflow:** Created `.github/workflows/tests.yml` to automatically run tests on `push` and `pull_request`. It installs Keras, `onnxruntime`, and our local package, sets the `KERAS_ALLOW_UNOFFICIAL_BACKEND` environment variable, and runs `pytest`.
-2. **Initial Test Suite:** Added `tests/test_core.py` and `tests/test_numpy.py` to verify that our Phase 1 (core, Variables) and Phase 2 (NumPy ops) implementations correctly interface with the Keras API in eager mode.
+It implements basic neural network activation functions inside `keras_onnxruntime/src/nn.py` using numpy (and scipy for gelu) as eager-mode fallbacks:
+- `relu`
+- `sigmoid`
+- `softmax`
+- `gelu`
+
+It also adds the `scipy` dependency to `pyproject.toml` to support the calculation of the Error Function (`erf`) inside the exact `gelu` mathematical formulation expected by Keras, and it introduces unit tests for these activations in `tests/test_nn.py`.

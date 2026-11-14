@@ -10,3 +10,5 @@ class _DummyModule:
 
 math = _DummyModule()
 image = _DummyModule()
+from ..core import random_seed_dtype
+from ..core import convert_to_tensor

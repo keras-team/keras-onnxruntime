@@ -34,3 +34,6 @@ def shape(x):
 
 def cast(x, dtype):
     return convert_to_tensor(x, dtype=dtype)
+
+def random_seed_dtype():
+    return "int32"
