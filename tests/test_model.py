@@ -156,10 +156,54 @@ def test_flatten_and_reshape_layers_predict():
         )
 
 
-def test_comparison_in_call_raises_instead_of_predicting_wrong_values():
-    model = _model_from(lambda x: keras.ops.cast(x == 0.0, "float32") + x)
-    with pytest.raises(NotImplementedError, match="Comparing"):
-        model.predict(np.array([[0.0, 1.0, 0.0]], "float32"))
+def test_comparisons_where_and_indexing_in_model_predict():
+    def call(x):
+        cls = x[:, 0, :]
+        positive = (cls > 0.0) & (cls != -1.0)
+        clipped = keras.ops.where(positive, cls ** 2.0, keras.ops.abs(cls))
+        eq_zero = keras.ops.cast(cls == 0.0, "float32")
+        return clipped + eq_zero
+
+    model = _model_from(call)
+    x = np.array(
+        [[[0.0, 2.0, -3.0], [9.0, 9.0, 9.0]], [[-1.0, -4.0, 0.5], [1.0, 2.0, 3.0]]],
+        dtype="float32",
+    )
+    cls = x[:, 0, :]
+    expected = np.where((cls > 0.0) & (cls != -1.0), cls ** 2.0, np.abs(cls)) + (
+        cls == 0.0
+    ).astype("float32")
+    np.testing.assert_allclose(model.predict(x), expected, rtol=1e-5, atol=1e-6)
+
+
+def test_functional_einsum_dense_masked_softmax_and_top_k():
+    tokens = keras.Input((4, 6))
+    mask = keras.Input((4,), dtype="int32")
+    einsum_dense = keras.layers.EinsumDense("bsd,dh->bsh", output_shape=(4, 5), bias_axes="h")
+    projected = einsum_dense(tokens)
+    scores = keras.ops.einsum("bsh,bth->bst", projected, projected)
+    attn_mask = mask[:, None, :] > 0
+    probs = keras.layers.Softmax(axis=-1)(scores, mask=attn_mask)
+    top_vals, top_idx = keras.ops.top_k(probs, k=2)
+    model = keras.Model([tokens, mask], [probs, top_vals, top_idx])
+
+    for batch in (1, 3):
+        x = _uniform(batch, 4, 6)
+        m = np.ones((batch, 4), dtype="int32")
+        m[:, -1] = 0
+        y_probs, y_vals, y_idx = model.predict([x, m])
+
+        w, b = einsum_dense.get_weights()
+        proj_np = np.einsum("bsd,dh->bsh", x, w) + b
+        scores_np = np.einsum("bsh,bth->bst", proj_np, proj_np)
+        masked_np = np.where(m[:, None, :] > 0, scores_np, -1e9)
+        exp_np = np.exp(masked_np - np.max(masked_np, axis=-1, keepdims=True))
+        probs_np = exp_np / np.sum(exp_np, axis=-1, keepdims=True)
+        np.testing.assert_allclose(y_probs, probs_np, rtol=1e-5, atol=1e-6)
+        assert y_idx.dtype == np.int32
+        np.testing.assert_allclose(
+            y_vals, np.sort(probs_np, axis=-1)[..., ::-1][..., :2], rtol=1e-5, atol=1e-6
+        )
 
 
 def test_predict_retraces_when_dict_keys_change():

@@ -67,11 +67,23 @@ class ONNXKerasTensor:
     # `None` is exempt: Keras checks `None in shape`.
     def __eq__(self, other):
         if other is None:
+            return False
+        if not (
+            isinstance(other, (bool, int, float, list, tuple))
+            or hasattr(other, "dtype")
+        ):
             return NotImplemented
-        raise NotImplementedError(
-            "Comparing a symbolic ONNXKerasTensor with `==` or `!=` is not "
-            "implemented yet for the onnxruntime backend."
-        )
+        return self._numpy_ops().equal(self, other)
+
+    def __ne__(self, other):
+        if other is None:
+            return True
+        if not (
+            isinstance(other, (bool, int, float, list, tuple))
+            or hasattr(other, "dtype")
+        ):
+            return NotImplemented
+        return self._numpy_ops().not_equal(self, other)
 
     __hash__ = object.__hash__
 
@@ -109,6 +121,12 @@ class ONNXKerasTensor:
     def __rtruediv__(self, other):
         return self._numpy_ops().divide(other, self)
 
+    def __pow__(self, other):
+        return self._numpy_ops().power(self, other)
+
+    def __rpow__(self, other):
+        return self._numpy_ops().power(other, self)
+
     def __matmul__(self, other):
         return self._numpy_ops().matmul(self, other)
 
@@ -117,6 +135,222 @@ class ONNXKerasTensor:
 
     def __neg__(self):
         return self._numpy_ops().negative(self)
+
+    def __abs__(self):
+        return self._numpy_ops().abs(self)
+
+    def __lt__(self, other):
+        return self._numpy_ops().less(self, other)
+
+    def __le__(self, other):
+        return self._numpy_ops().less_equal(self, other)
+
+    def __gt__(self, other):
+        return self._numpy_ops().greater(self, other)
+
+    def __ge__(self, other):
+        return self._numpy_ops().greater_equal(self, other)
+
+    def __and__(self, other):
+        return self._numpy_ops().logical_and(self, other)
+
+    def __rand__(self, other):
+        return self._numpy_ops().logical_and(other, self)
+
+    def __or__(self, other):
+        return self._numpy_ops().logical_or(self, other)
+
+    def __ror__(self, other):
+        return self._numpy_ops().logical_or(other, self)
+
+    def __invert__(self):
+        return self._numpy_ops().logical_not(self)
+
+    def __getitem__(self, key):
+        return _getitem_symbolic(self, key)
+
+
+def _getitem_symbolic(x, key):
+    """Lowers Python indexing (`int`, `slice`, `...`, `None`) to ONNX ops."""
+    import builtins
+
+    if is_symbolic(key):
+        if key.dtype == "bool":
+            raise NotImplementedError(
+                "Boolean tensor indexing is not implemented yet for the "
+                "onnxruntime backend."
+            )
+        if "int" not in key.dtype:
+            raise ValueError(
+                f"Index tensor must have an integer dtype, got {key.dtype}."
+            )
+        if x.ndim == 0:
+            raise ValueError("Cannot index a 0-D tensor.")
+        spec = ONNXKerasTensor(key.shape + x.shape[1:], x.dtype)
+        return emit("Gather", [x, as_input(key, "int64")], spec, axis=0)
+
+    if not is_symbolic(key) and hasattr(key, "numpy"):
+        key = np.asarray(key)
+    if isinstance(key, (list, np.ndarray)):
+        arr = np.asarray(key)
+        if arr.dtype == np.bool_:
+            raise NotImplementedError(
+                "Boolean indexing is not implemented yet for the "
+                "onnxruntime backend."
+            )
+        if arr.ndim >= 1:
+            raise NotImplementedError(
+                "Fancy sequence/array indexing is not implemented yet for "
+                "the onnxruntime backend."
+            )
+        if np.issubdtype(arr.dtype, np.integer):
+            key = int(arr)
+
+    raw_items = list(key) if isinstance(key, tuple) else [key]
+    items = []
+    spec_items = []
+    has_symbolic_scalar = False
+    for sub in raw_items:
+        if not is_symbolic(sub) and hasattr(sub, "numpy"):
+            sub = np.asarray(sub)
+        if isinstance(sub, (bool, np.bool_)):
+            raise NotImplementedError(
+                "Boolean indexing is not implemented yet for the "
+                "onnxruntime backend."
+            )
+        if isinstance(sub, (list, np.ndarray)):
+            arr = np.asarray(sub)
+            if arr.dtype == np.bool_:
+                raise NotImplementedError(
+                    "Boolean indexing is not implemented yet for the "
+                    "onnxruntime backend."
+                )
+            if arr.ndim >= 1:
+                raise NotImplementedError(
+                    "Fancy sequence/array indexing is not implemented yet for "
+                    "the onnxruntime backend."
+                )
+            if np.issubdtype(arr.dtype, np.integer):
+                sub = int(arr)
+        elif isinstance(sub, np.integer):
+            sub = int(sub)
+
+        if sub is Ellipsis or sub is None:
+            items.append(sub)
+            spec_items.append(sub)
+        elif isinstance(sub, int):
+            items.append(sub)
+            spec_items.append(sub)
+        elif is_symbolic(sub):
+            if sub.ndim != 0 or "int" not in sub.dtype:
+                raise NotImplementedError(
+                    "Multi-axis indexing only supports 0-D integer symbolic "
+                    "indices in the onnxruntime backend."
+                )
+            has_symbolic_scalar = True
+            items.append(sub)
+            spec_items.append(0)
+        elif isinstance(sub, builtins.slice):
+            if any_symbolic(sub.start, sub.stop, sub.step):
+                raise NotImplementedError(
+                    "Symbolic slice bounds in `[]` indexing are not "
+                    "implemented yet for the onnxruntime backend; use "
+                    "`keras.ops.slice` instead."
+                )
+            step = 1 if sub.step is None else int(sub.step)
+            if step == 0:
+                raise ValueError("slice step cannot be zero")
+            start = None if sub.start is None else int(sub.start)
+            stop = None if sub.stop is None else int(sub.stop)
+            norm_slice = builtins.slice(start, stop, step)
+            items.append(norm_slice)
+            spec_items.append(norm_slice)
+        else:
+            raise ValueError(f"Unsupported key type for array slice: `{key}`")
+
+    if not has_symbolic_scalar:
+        spec = keras_spec("numpy", "GetItem", x, tuple(spec_items))
+    else:
+        spec = None
+
+    num_ellipses = sum(1 for item in items if item is Ellipsis)
+    if num_ellipses > 1:
+        raise ValueError(f"Slice should only have one ellipsis. Received: `{key}`")
+    consumed = sum(1 for item in items if item is not Ellipsis and item is not None)
+    if consumed > x.ndim:
+        raise ValueError(
+            f"Array has shape {x.shape} but slice has too many indices: `{key}`"
+        )
+    if num_ellipses == 1:
+        pos = next(i for i, item in enumerate(items) if item is Ellipsis)
+        fill = [builtins.slice(None, None, 1)] * (x.ndim - consumed)
+        expanded = items[:pos] + fill + items[pos + 1 :]
+    else:
+        expanded = items + [builtins.slice(None, None, 1)] * (x.ndim - consumed)
+
+    # 1) Slice all non-trivial slice axes in one ONNX `Slice` node.
+    slice_axes, slice_starts, slice_ends, slice_steps = [], [], [], []
+    sliced_shape = list(x.shape)
+    gather_axes = []
+    in_ax = 0
+    for item in expanded:
+        if item is None:
+            continue
+        if isinstance(item, builtins.slice):
+            dim = x.shape[in_ax]
+            if not (item.start is None and item.stop is None and item.step == 1):
+                slice_axes.append(in_ax)
+                slice_starts.append(item.start)
+                slice_ends.append(item.stop)
+                slice_steps.append(item.step)
+                if dim is not None:
+                    sliced_shape[in_ax] = len(range(*item.indices(dim)))
+        else:
+            gather_axes.append((in_ax, item))
+        in_ax += 1
+
+    cur = x
+    if slice_axes:
+        cur = emit_slice(
+            cur,
+            slice_starts,
+            slice_ends,
+            slice_axes,
+            ONNXKerasTensor(sliced_shape, x.dtype),
+            steps=slice_steps,
+        )
+
+    # 2) Gather single-index axes from highest axis to lowest so earlier axis
+    #    indices stay valid.
+    for ax, idx in reversed(gather_axes):
+        next_shape = list(cur.shape)
+        next_shape.pop(ax)
+        cur = emit(
+            "Gather",
+            [cur, as_input(idx, "int64")],
+            ONNXKerasTensor(next_shape, x.dtype),
+            axis=ax,
+        )
+
+    # 3) Insert `None` (`newaxis`) dimensions in one `Unsqueeze` node.
+    unsqueeze_axes = []
+    out_ax = 0
+    for item in expanded:
+        if item is None:
+            unsqueeze_axes.append(out_ax)
+            out_ax += 1
+        elif isinstance(item, builtins.slice):
+            out_ax += 1
+    if unsqueeze_axes:
+        out_shape = list(cur.shape)
+        for ax in unsqueeze_axes:
+            out_shape.insert(ax, 1)
+        cur = emit(
+            "Unsqueeze",
+            [cur, constant(unsqueeze_axes, "int64")],
+            spec if spec is not None else ONNXKerasTensor(out_shape, x.dtype),
+        )
+    return cur
 
 
 def placeholder(shape, dtype):
@@ -164,27 +398,56 @@ def as_input(x, dtype):
 
 
 _FLOATS = {"float16", "float32", "float64"}
-_ARITHMETIC = _FLOATS | {"int32", "int64", "uint32", "uint64"}
+_ALL_INTS = {
+    "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64"
+}
+_ALL_NUMERIC = _FLOATS | _ALL_INTS
+_ARITHMETIC_32_64 = _FLOATS | {"int32", "int64", "uint32", "uint64"}
 _REDUCIBLE = _FLOATS | {"int32", "int64"}
 
-# Input dtypes each op accepts, for the ops that are picky. This is what
-# ONNX Runtime runs at opset 13, which is narrower than the ONNX spec for
-# the reductions. An unsupported dtype would otherwise only fail later,
-# inside ONNX Runtime. The table is checked against the runtime by
-# `test_dtype_is_computed_correctly_or_rejected_while_tracing`.
+# Input dtypes each op accepts in ONNX Runtime CPU at opset 18. An unsupported
+# dtype would otherwise only fail later inside ONNX Runtime.
 _SUPPORTED_DTYPES = {
-    "Relu": _FLOATS,
+    "Relu": _FLOATS | {"int8", "int32", "int64"},
     "Sigmoid": _FLOATS,
     "Softmax": _FLOATS,
-    "Add": _ARITHMETIC,
-    "Sub": _ARITHMETIC,
-    "Mul": _ARITHMETIC,
-    "Div": _ARITHMETIC,
-    "MatMul": _ARITHMETIC,
+    "Exp": _FLOATS,
+    "Log": _FLOATS,
+    "Sqrt": _FLOATS,
+    "Reciprocal": _FLOATS,
+    "Sin": _FLOATS,
+    "Cos": _FLOATS,
+    "Tanh": _FLOATS,
+    "Erf": {"float16", "float32"},
+    "Add": _ALL_NUMERIC,
+    "Sub": _ALL_NUMERIC,
+    "Mul": _ALL_NUMERIC,
+    "Div": _ALL_NUMERIC,
+    "Abs": _ALL_NUMERIC,
+    "Sign": _ALL_NUMERIC,
+    "Pow": _FLOATS | {"int32", "int64"},
+    "Max": _ARITHMETIC_32_64 | {"int8", "uint8"},
+    "Min": _ARITHMETIC_32_64 | {"int8", "uint8"},
+    "Clip": _ARITHMETIC_32_64 | {"int8", "uint8"},
+    "MatMul": _ARITHMETIC_32_64,
+    "Einsum": _FLOATS | {"int32", "int64"},
+    "TopK": _FLOATS | {"int8", "uint8", "int16", "int32", "int64"},
+    "Where": _FLOATS | {"int8", "uint8", "int32", "uint32", "int64"},
+    "Equal": _ALL_NUMERIC | {"bool"},
+    "Greater": _ALL_NUMERIC,
+    "GreaterOrEqual": _ALL_NUMERIC,
+    "Less": _ALL_NUMERIC,
+    "LessOrEqual": _ALL_NUMERIC,
+    "And": {"bool"},
+    "Or": {"bool"},
+    "Not": {"bool"},
+    "Range": {"int16", "int32", "int64", "float32", "float64"},
+    "Trilu": _FLOATS | {"bool", "int32", "int64"},
     "ReduceSum": _REDUCIBLE,
     "ReduceMean": _REDUCIBLE,
     "ReduceMax": _REDUCIBLE | {"int8", "uint8"},
     "ReduceMin": _REDUCIBLE | {"int8", "uint8"},
+    "ReduceLogSumExp": _ARITHMETIC_32_64,
 }
 
 
@@ -194,7 +457,8 @@ def emit_multi(op_type, inputs, specs, **attrs):
     Each spec is anything with a `shape` and a `dtype`.
     """
     supported = _SUPPORTED_DTYPES.get(op_type)
-    dtype = standardize_dtype(inputs[0].dtype)
+    checked_input = inputs[1] if op_type == "Where" else inputs[0]
+    dtype = standardize_dtype(checked_input.dtype)
     if supported is not None and dtype not in supported:
         raise NotImplementedError(
             f"The ONNX `{op_type}` op does not support {dtype} inputs, so "
@@ -214,14 +478,36 @@ def emit(op_type, inputs, spec, **attrs):
     return emit_multi(op_type, inputs, [spec], **attrs)[0]
 
 
-def emit_slice(x, starts, ends, axes, spec):
-    """Records `x[start:end]` along each of `axes`.
+def emit_slice(x, starts, ends, axes, spec, steps=None):
+    """Records `x[start:end:step]` along each of `axes`.
 
-    An end of `None` means "up to the end of that dimension".
+    A start or end of `None` means the natural boundary of that dimension in
+    the direction of `step`.
     """
     int64_max = np.iinfo(np.int64).max
-    ends = [int64_max if end is None else end for end in ends]
-    inputs = [x] + [constant(v, "int64") for v in (starts, ends, axes)]
+    int64_min = np.iinfo(np.int64).min
+    if not is_symbolic(starts) and not is_symbolic(ends):
+        step_list = [1] * len(starts) if steps is None else [int(s) for s in steps]
+        norm_starts, norm_ends = [], []
+        for start, end, step in zip(starts, ends, step_list):
+            if start is None:
+                norm_starts.append(int64_max if step < 0 else 0)
+            else:
+                norm_starts.append(int(start))
+            if end is None:
+                norm_ends.append(int64_min if step < 0 else int64_max)
+            else:
+                norm_ends.append(int(end))
+        starts_in = constant(norm_starts, "int64")
+        ends_in = constant(norm_ends, "int64")
+    else:
+        starts_in = as_input(starts, "int64")
+        ends_in = as_input(ends, "int64")
+    axes_in = as_input(axes, "int64") if is_symbolic(axes) else constant(axes, "int64")
+    inputs = [x, starts_in, ends_in, axes_in]
+    if steps is not None:
+        steps_in = as_input(steps, "int64") if is_symbolic(steps) else constant(steps, "int64")
+        inputs.append(steps_in)
     return emit("Slice", inputs, spec)
 
 
