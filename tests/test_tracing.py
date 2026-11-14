@@ -657,8 +657,19 @@ DTYPES = [
 ]  # fmt: skip
 DTYPE_SENSITIVE_OPS = {
     "relu": ops.relu,
+    "relu6": ops.relu6,
     "sigmoid": ops.sigmoid,
+    "silu": ops.silu,
+    "elu": ops.elu,
+    "selu": ops.selu,
+    "leaky_relu": ops.leaky_relu,
+    "softplus": ops.softplus,
+    "log_sigmoid": ops.log_sigmoid,
+    "hard_sigmoid": ops.hard_sigmoid,
+    "hard_silu": ops.hard_silu,
+    "squareplus": ops.squareplus,
     "softmax": ops.softmax,
+    "log_softmax": ops.log_softmax,
     "add": lambda a: ops.add(a, a),
     "subtract": lambda a: ops.subtract(a, a),
     "multiply": lambda a: ops.multiply(a, a),
@@ -679,39 +690,93 @@ DTYPE_SENSITIVE_OPS = {
     "logsumexp": lambda a: ops.logsumexp(a, axis=1),
     "sum": lambda a: ops.sum(a, axis=1),
     "mean": lambda a: ops.mean(a, axis=1),
+    "var": lambda a: ops.var(a, axis=1),
+    "std": lambda a: ops.std(a, axis=1),
+    "moments": lambda a: ops.moments(a, axes=[1])[0],
     "max": lambda a: ops.max(a, axis=1),
     "min": lambda a: ops.min(a, axis=1),
+    "pad": lambda a: ops.pad(a, 1),
+    "take": lambda a: ops.take(a, np.array([0, 2], dtype="int32"), axis=0),
+    "one_hot": lambda a: ops.one_hot(ops.cast(a, "int32"), 4, dtype=a.dtype),
+    "conv": lambda a: ops.conv(
+        ops.expand_dims(a, 0), np.ones((2, 3, 2), dtype=a.dtype)
+    ),
+    "depthwise_conv": lambda a: ops.depthwise_conv(
+        ops.expand_dims(a, 0), np.ones((2, 3, 2), dtype=a.dtype)
+    ),
+    "separable_conv": lambda a: ops.separable_conv(
+        ops.expand_dims(a, 0),
+        np.ones((2, 3, 2), dtype=a.dtype),
+        np.ones((1, 6, 2), dtype=a.dtype),
+    ),
+    "conv_transpose": lambda a: ops.conv_transpose(
+        ops.expand_dims(a, 0), np.ones((2, 2, 3), dtype=a.dtype)
+    ),
+    "max_pool": lambda a: ops.max_pool(ops.expand_dims(a, 0), pool_size=2),
+    "average_pool": lambda a: ops.average_pool(
+        ops.expand_dims(a, 0), pool_size=2
+    ),
 }
+
+_FLOAT_PROMOTING_OPS = (
+    "sigmoid",
+    "silu",
+    "elu",
+    "selu",
+    "leaky_relu",
+    "softplus",
+    "log_sigmoid",
+    "hard_sigmoid",
+    "hard_silu",
+    "squareplus",
+    "softmax",
+    "log_softmax",
+    "var",
+    "std",
+    "moments",
+)
 
 
 def _must_run(name, dtype):
     """Whether ONNX Runtime opset 18 is known to support `name` on `dtype`."""
-    if name == "erf":
+    if name in (
+        "erf",
+        "conv",
+        "depthwise_conv",
+        "separable_conv",
+        "conv_transpose",
+    ):
         return dtype in ("float16", "float32")
+    if name == "average_pool":
+        return dtype != "float64"
+    if name == "max_pool":
+        return dtype in ("int8", "uint8", "float16", "float32", "float64")
+    if name == "pad":
+        return dtype not in ("int16", "uint16")
+    if name in ("take", "one_hot", "equal", "greater", "abs") or name in _FLOAT_PROMOTING_OPS:
+        return True
     if dtype in ("float32", "float64"):
         return True
-    if name in ("sigmoid", "softmax", "rsqrt", "logsumexp", "mean"):
+    if name in ("rsqrt", "logsumexp", "mean"):
         return dtype == "float16"
-    if name in ("equal", "greater", "abs"):
-        return True
     if dtype == "bool" and name in ("power", "clip", "maximum", "minimum", "where", "triu", "sum"):
         return True
     if dtype in ("int32", "int64"):
         return True
     if dtype == "int8":
         return name in (
-            "relu", "add", "subtract", "multiply", "matmul", "einsum", "clip",
+            "relu", "relu6", "add", "subtract", "multiply", "matmul", "einsum", "clip",
             "maximum", "minimum", "where", "top_k", "sum", "max", "min",
         )
     if dtype == "uint8":
         return name in (
-            "add", "subtract", "multiply", "clip", "maximum",
+            "relu6", "add", "subtract", "multiply", "clip", "maximum",
             "minimum", "where", "top_k", "max", "min",
         )
     if dtype in ("uint32", "uint64"):
         if name == "where":
             return dtype == "uint32"
-        return name in ("add", "subtract", "multiply", "matmul", "clip", "maximum", "minimum")
+        return name in ("relu6", "add", "subtract", "multiply", "matmul", "clip", "maximum", "minimum")
     return False
 
 
@@ -749,6 +814,26 @@ def test_unsupported_dtype_error_names_the_op_and_dtype():
         ops.where(placeholder((3,), "bool"), placeholder((3,), "uint64"), placeholder((3,), "uint64"))
     with pytest.raises(NotImplementedError, match="`Erf`.*float64"):
         ops.erf(placeholder((None, 3), "float64"))
+    with pytest.raises(NotImplementedError, match="`Conv`.*float64"):
+        ops.conv(placeholder((None, 4, 3), "float64"), np.ones((2, 3, 2), "float64"))
+    with pytest.raises(NotImplementedError, match="`ConvTranspose`.*float64"):
+        ops.conv_transpose(placeholder((None, 4, 3), "float64"), np.ones((2, 2, 3), "float64"))
+    with pytest.raises(NotImplementedError, match="`AveragePool`.*float64"):
+        ops.average_pool(placeholder((None, 4, 3), "float64"), pool_size=2)
+    with pytest.raises(NotImplementedError, match="`Pad`.*int16"):
+        ops.pad(placeholder((None, 3), "int16"), 1)
+    with pytest.raises(NotImplementedError, match="`OneHot`.*int32"):
+        from keras_onnxruntime.src.compiler import tensor as tracing_mod
+
+        tracing_mod.emit(
+            "OneHot",
+            [
+                placeholder((None,), "int64"),
+                tracing_mod.constant(4, "int64"),
+                tracing_mod.constant([0, 1], "int32"),
+            ],
+            placeholder((None, 4), "int32"),
+        )
 
 
 def test_lists_and_scalars_are_accepted_next_to_tensors():
@@ -782,8 +867,14 @@ def test_not_yet_supported_traced_arguments_raise():
         numpy_ops.repeat(x, index, axis=1)
     with pytest.raises(NotImplementedError, match="unknown size"):
         ops.repeat(x, [1, 2], axis=0)
-    with pytest.raises(NotImplementedError, match="several axes"):
-        nn_ops.softmax(x, axis=None)
+    with pytest.raises(NotImplementedError, match="mode='wrap'"):
+        numpy_ops.pad(x, 1, mode="wrap")
+    with pytest.raises(NotImplementedError, match="symbolic `num_classes`"):
+        nn_ops.one_hot(placeholder((None,), "int32"), index)
+    with pytest.raises(NotImplementedError, match="synchronized=True"):
+        nn_ops.moments(x, axes=[1], synchronized=True)
+    with pytest.raises(NotImplementedError, match="Symbolic `dropout`"):
+        random_ops.dropout(x, 0.5)
     with pytest.raises(NotImplementedError, match="Single-argument `where"):
         numpy_ops.where(x > 0)
     with pytest.raises(NotImplementedError, match="Boolean.*indexing"):

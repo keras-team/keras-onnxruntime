@@ -1,9 +1,38 @@
+import math
+
 import numpy as np
 import scipy.special
+from keras.src.backend.common import dtypes
+from keras.src.backend.common import is_float_dtype
+from keras.src.backend.common import standardize_dtype
+from keras.src.backend.common.backend_utils import canonicalize_axis
+from keras.src.backend.common.backend_utils import check_conv_input_channels
+from keras.src.backend.common.backend_utils import (
+    check_conv_transpose_input_channels,
+)
+from keras.src.backend.common.backend_utils import (
+    compute_conv_transpose_output_shape,
+)
+from keras.src.backend.common.backend_utils import (
+    compute_conv_transpose_padding_args_for_jax,
+)
+from keras.src.backend.config import epsilon as backend_epsilon
+from keras.src.backend.config import floatx
+from keras.src.backend.config import standardize_data_format
+from keras.src.utils.argument_validation import standardize_tuple
 
+from . import core
 from . import numpy as numpy_ops
 from .compiler import tensor as tracing
-from .core import make_unimplemented_getattr
+
+_SELU_ALPHA = 1.6732632423543772848170429916717
+_SELU_SCALE = 1.0507009873554804934193349852946
+
+
+def _op_utils():
+    from keras.src.ops import operation_utils
+
+    return operation_utils
 
 
 def _activation(onnx_op, x, **attrs):
@@ -11,40 +40,1385 @@ def _activation(onnx_op, x, **attrs):
     return tracing.emit(onnx_op, [x], x, **attrs)
 
 
+def _promote_float_input(x):
+    x_t = x if tracing.is_symbolic(x) else core.convert_to_tensor(x)
+    float_dtype = dtypes.promote_to_float_dtype(x_t.dtype)
+    if float_dtype != standardize_dtype(x_t.dtype):
+        return core.cast(x_t, float_dtype)
+    return x_t
+
+
 def relu(x):
     if tracing.is_symbolic(x):
         return _activation("Relu", x)
-    return np.maximum(0, x)
+    arr = core.convert_to_tensor(x)
+    return np.maximum(arr, np.array(0, dtype=arr.dtype))
+
+
+def relu6(x):
+    if tracing.is_symbolic(x):
+        return tracing.emit(
+            "Clip",
+            [x, tracing.constant(0, x.dtype), tracing.constant(6, x.dtype)],
+            x,
+        )
+    arr = core.convert_to_tensor(x)
+    return np.minimum(
+        np.maximum(arr, np.array(0, dtype=arr.dtype)),
+        np.array(6, dtype=arr.dtype),
+    )
+
 
 def sigmoid(x):
-    if tracing.is_symbolic(x):
-        return _activation("Sigmoid", x)
-    return 1 / (1 + np.exp(-x))
+    x_t = _promote_float_input(x)
+    if tracing.is_symbolic(x_t):
+        return _activation("Sigmoid", x_t)
+    one = np.array(1.0, dtype=x_t.dtype)
+    return one / (one + np.exp(-x_t))
+
+
+def silu(x):
+    x_t = _promote_float_input(x)
+    if tracing.is_symbolic(x_t):
+        return numpy_ops.multiply(x_t, _activation("Sigmoid", x_t))
+    return x_t * sigmoid(x_t)
+
+
+swish = silu
+
+
+def elu(x, alpha=1.0):
+    x_t = _promote_float_input(x)
+    if tracing.is_symbolic(x_t):
+        return _activation("Elu", x_t, alpha=float(alpha))
+    zero = np.array(0.0, dtype=x_t.dtype)
+    return np.where(x_t >= zero, x_t, np.array(alpha, dtype=x_t.dtype) * np.expm1(x_t))
+
+
+def selu(x):
+    x_t = _promote_float_input(x)
+    if tracing.is_symbolic(x_t):
+        return _activation("Selu", x_t, alpha=_SELU_ALPHA, gamma=_SELU_SCALE)
+    return np.array(_SELU_SCALE, dtype=x_t.dtype) * elu(x_t, alpha=_SELU_ALPHA)
+
+
+def leaky_relu(x, negative_slope=0.2):
+    x_t = _promote_float_input(x)
+    if tracing.is_symbolic(x_t):
+        return _activation("LeakyRelu", x_t, alpha=float(negative_slope))
+    zero = np.array(0.0, dtype=x_t.dtype)
+    slope = np.array(negative_slope, dtype=x_t.dtype)
+    return np.where(x_t >= zero, x_t, slope * x_t)
+
+
+def softplus(x):
+    x_t = _promote_float_input(x)
+    if tracing.is_symbolic(x_t):
+        return _activation("Softplus", x_t)
+    return np.logaddexp(x_t, np.array(0.0, dtype=x_t.dtype))
+
+
+def log_sigmoid(x):
+    x_t = _promote_float_input(x)
+    return numpy_ops.negative(softplus(numpy_ops.negative(x_t)))
+
+
+def hard_sigmoid(x):
+    x_t = _promote_float_input(x)
+    if tracing.is_symbolic(x_t):
+        return _activation("HardSigmoid", x_t, alpha=1.0 / 6.0, beta=0.5)
+    scaled = x_t / np.array(6.0, dtype=x_t.dtype) + np.array(0.5, dtype=x_t.dtype)
+    return np.minimum(
+        np.maximum(scaled, np.array(0.0, dtype=x_t.dtype)),
+        np.array(1.0, dtype=x_t.dtype),
+    )
+
+
+def hard_silu(x):
+    x_t = _promote_float_input(x)
+    if tracing.is_symbolic(x_t):
+        return _activation("HardSwish", x_t)
+    return x_t * hard_sigmoid(x_t)
+
+
+hard_swish = hard_silu
+
+
+def squareplus(x, b=4):
+    x_t = _promote_float_input(x)
+    if tracing.any_symbolic(x_t, b):
+        x_sym = x_t if tracing.is_symbolic(x_t) else core.convert_to_tensor(x_t)
+        x_dtype = standardize_dtype(x_sym.dtype)
+        b_in = tracing.as_input(b, x_dtype)
+        return (x_sym + numpy_ops.sqrt(numpy_ops.multiply(x_sym, x_sym) + b_in)) * 0.5
+    b_arr = np.asarray(b, dtype=x_t.dtype)
+    return (x_t + np.sqrt(x_t * x_t + b_arr)) / np.array(2.0, dtype=x_t.dtype)
+
+
+def _softmax_or_log_softmax(x, axis, log):
+    x_t = _promote_float_input(x)
+    op_name = "LogSoftmax" if log else "Softmax"
+    if isinstance(axis, (tuple, list)):
+        if len(axis) == 0:
+            return numpy_ops.zeros_like(x_t) if log else numpy_ops.ones_like(x_t)
+        norm_axes = [canonicalize_axis(int(a), x_t.ndim) for a in axis]
+        if len(set(norm_axes)) != len(norm_axes):
+            raise ValueError(f"Duplicate axes in `{op_name.lower()}`: {axis}.")
+        if len(norm_axes) == 1:
+            return _softmax_or_log_softmax(x_t, norm_axes[0], log=log)
+        keep = [i for i in range(x_t.ndim) if i not in norm_axes]
+        perm = keep + norm_axes
+        x_tr = numpy_ops.transpose(x_t, perm)
+        if tracing.is_symbolic(x_tr):
+            tr_dims = tracing.emit_shape(x_tr)
+            prefix = (
+                core.slice(tr_dims, [0], [len(keep)]) if keep else None
+            )
+            spec_1d = tracing.ONNXKerasTensor((1,), "int64")
+            tail_prod = core.slice(tr_dims, [len(keep)], [1])
+            for ax_idx in range(len(keep) + 1, x_tr.ndim):
+                tail_prod = tracing.emit(
+                    "Mul", [tail_prod, core.slice(tr_dims, [ax_idx], [1])], spec_1d
+                )
+            flat_target = (
+                tail_prod
+                if prefix is None
+                else numpy_ops.concatenate([prefix, tail_prod])
+            )
+            static_flat = tuple(x_tr.shape[i] for i in range(len(keep))) + (
+                None
+                if any(x_tr.shape[i] is None for i in range(len(keep), x_tr.ndim))
+                else math.prod(x_tr.shape[len(keep) :]),
+            )
+            x_flat = tracing.emit(
+                "Reshape",
+                [x_tr, flat_target],
+                tracing.ONNXKerasTensor(static_flat, x_tr.dtype),
+                allowzero=1,
+            )
+            y_flat = _activation(op_name, x_flat, axis=-1)
+            y_tr = tracing.emit("Reshape", [y_flat, tr_dims], x_tr, allowzero=1)
+        elif x_tr.size == 0:
+            y_tr = np.empty_like(x_tr)
+        else:
+            flat_shape = tuple(x_tr.shape[: len(keep)]) + (-1,)
+            y_flat = _softmax_or_log_softmax(x_tr.reshape(flat_shape), -1, log=log)
+            y_tr = y_flat.reshape(x_tr.shape)
+        inv_perm = [perm.index(i) for i in range(len(perm))]
+        return numpy_ops.transpose(y_tr, inv_perm)
+
+    if axis is None:
+        if x_t.ndim == 0:
+            return numpy_ops.zeros_like(x_t) if log else numpy_ops.ones_like(x_t)
+        if tracing.is_symbolic(x_t):
+            flat = numpy_ops.reshape(x_t, (-1,))
+            out = _activation(op_name, flat, axis=0)
+            return tracing.emit(
+                "Reshape", [out, tracing.emit_shape(x_t)], x_t, allowzero=1
+            )
+        if x_t.size == 0:
+            return np.empty_like(x_t)
+        flat_res = _softmax_or_log_softmax(x_t.reshape(-1), 0, log=log)
+        return flat_res.reshape(x_t.shape)
+
+    ax = canonicalize_axis(int(axis), x_t.ndim)
+    if tracing.is_symbolic(x_t):
+        return _activation(op_name, x_t, axis=ax)
+    if x_t.size == 0:
+        return np.empty_like(x_t)
+    max_x = np.max(x_t, axis=ax, keepdims=True)
+    max_x = np.where(np.isfinite(max_x), max_x, np.array(0.0, dtype=x_t.dtype))
+    shifted = x_t - max_x
+    exp_x = np.exp(shifted)
+    sum_exp = np.sum(exp_x, axis=ax, keepdims=True)
+    if log:
+        return (shifted - np.log(sum_exp)).astype(x_t.dtype, copy=False)
+    return (exp_x / sum_exp).astype(x_t.dtype, copy=False)
+
 
 def softmax(x, axis=-1):
-    if tracing.is_symbolic(x):
-        if not isinstance(axis, int):
-            raise NotImplementedError(
-                "`softmax` over several axes or `axis=None` is not "
-                "implemented yet for the onnxruntime backend."
-            )
-        return _activation("Softmax", x, axis=axis)
-    max_x = np.max(x, axis=axis, keepdims=True)
-    e_x = np.exp(x - max_x)
-    return e_x / np.sum(e_x, axis=axis, keepdims=True)
+    return _softmax_or_log_softmax(x, axis=axis, log=False)
 
-def gelu(x, approximate=False):
-    if tracing.is_symbolic(x):
+
+def log_softmax(x, axis=-1):
+    return _softmax_or_log_softmax(x, axis=axis, log=True)
+
+
+def gelu(x, approximate=True):
+    x_t = _promote_float_input(x)
+    if tracing.is_symbolic(x_t):
         # `Gelu` only exists from opset 20, so build it from its formula.
-        # Python floats take the dtype of `x`; a NumPy float64 scalar would
-        # widen a float16 `x` to float32.
+        # Python floats take the dtype of `x_t`; a NumPy float64 scalar would
+        # widen a float16 `x_t` to float32.
         if approximate:
-            cubed = numpy_ops.multiply(numpy_ops.multiply(x, x), x)
-            inner = float(np.sqrt(2 / np.pi)) * (x + 0.044715 * cubed)
-            return 0.5 * x * (1 + _activation("Tanh", inner))
-        return x * 0.5 * (1.0 + _activation("Erf", x / float(np.sqrt(2.0))))
+            cubed = numpy_ops.multiply(numpy_ops.multiply(x_t, x_t), x_t)
+            inner = float(np.sqrt(2 / np.pi)) * (x_t + 0.044715 * cubed)
+            return 0.5 * x_t * (1.0 + _activation("Tanh", inner))
+        return x_t * 0.5 * (1.0 + _activation("Erf", x_t / float(np.sqrt(2.0))))
+    half = np.array(0.5, dtype=x_t.dtype)
+    one = np.array(1.0, dtype=x_t.dtype)
     if approximate:
-        return 0.5 * x * (1 + np.tanh(np.sqrt(2 / np.pi) * (x + 0.044715 * np.power(x, 3))))
-    return x * 0.5 * (1.0 + scipy.special.erf(x / np.sqrt(2.0)))
+        c = np.array(np.sqrt(2.0 / np.pi), dtype=x_t.dtype)
+        k = np.array(0.044715, dtype=x_t.dtype)
+        cubed = (x_t * x_t * x_t).astype(x_t.dtype, copy=False)
+        return x_t * half * (one + np.tanh(c * (x_t + k * cubed)))
+    inv_sqrt2 = np.array(1.0 / np.sqrt(2.0), dtype=x_t.dtype)
+    erf_val = scipy.special.erf(x_t.astype(np.float32) * float(inv_sqrt2)).astype(
+        x_t.dtype
+    ) if x_t.dtype == np.float16 else scipy.special.erf(x_t * inv_sqrt2).astype(x_t.dtype)
+    return x_t * half * (one + erf_val)
 
-__getattr__ = make_unimplemented_getattr("nn")
+
+def one_hot(x, num_classes, axis=-1, dtype=None, sparse=False):
+    if sparse:
+        raise ValueError(
+            "Unsupported value `sparse=True` in the onnxruntime backend."
+        )
+    if tracing.is_symbolic(num_classes):
+        raise NotImplementedError(
+            "`one_hot` with symbolic `num_classes` is not implemented yet "
+            "for the onnxruntime backend."
+        )
+    depth = int(num_classes)
+    if depth < 0:
+        raise ValueError(f"`num_classes` must be non-negative, got {depth}.")
+    out_dtype = standardize_dtype(dtype or floatx())
+    x_t = x if tracing.is_symbolic(x) else core.convert_to_tensor(x)
+    out_rank = x_t.ndim + 1
+    ax = canonicalize_axis(int(axis), out_rank)
+    out_shape = list(x_t.shape)
+    out_shape.insert(ax, depth)
+
+    if tracing.is_symbolic(x_t):
+        if depth == 0:
+            rt_dims = [
+                x_t.shape[i] if x_t.shape[i] is not None else core.shape(x_t)[i]
+                for i in range(x_t.ndim)
+            ]
+            rt_dims.insert(ax, 0)
+            if tracing.any_symbolic(rt_dims):
+                return numpy_ops.zeros(rt_dims, dtype=out_dtype)
+            return tracing.emit(
+                "Expand",
+                [tracing.constant(0, out_dtype), tracing.constant(rt_dims, "int64")],
+                tracing.ONNXKerasTensor(out_shape, out_dtype),
+            )
+        idx = tracing.as_input(x_t, "int64")
+        # Keras maps negative indices to all-zeros, whereas ONNX `OneHot`
+        # wraps `[-depth, -1]` to `idx + depth`. Sending `idx < 0` to `depth`
+        # puts it out of range so `OneHot` fills the slice with zeros.
+        safe_idx = numpy_ops.where(
+            numpy_ops.less(idx, tracing.constant(0, "int64")),
+            tracing.constant(depth, "int64"),
+            idx,
+        )
+        onehot_dtype = (
+            out_dtype
+            if out_dtype in ("int64", "float16", "float32")
+            else ("float32" if is_float_dtype(out_dtype) else "int64")
+        )
+        was_scalar = safe_idx.ndim == 0
+        if was_scalar:
+            safe_idx = numpy_ops.expand_dims(safe_idx, 0)
+            emit_ax = 1
+            emit_shape = [1, depth]
+        else:
+            emit_ax = ax
+            emit_shape = out_shape
+        res = tracing.emit(
+            "OneHot",
+            [
+                safe_idx,
+                tracing.constant(depth, "int64"),
+                tracing.constant([0, 1], onehot_dtype),
+            ],
+            tracing.ONNXKerasTensor(emit_shape, onehot_dtype),
+            axis=emit_ax,
+        )
+        if was_scalar:
+            res = numpy_ops.squeeze(res, axis=0)
+        return res if onehot_dtype == out_dtype else core.cast(res, out_dtype)
+
+    flat = np.asarray(x_t).reshape(-1)
+    if not np.issubdtype(flat.dtype, np.integer):
+        flat = flat.astype(np.int64)
+    n = flat.shape[0]
+    cat = np.zeros((n, depth), dtype=out_dtype)
+    if depth > 0 and n > 0:
+        valid = (flat >= 0) & (flat < depth)
+        cat[np.arange(n)[valid], flat[valid]] = 1
+    cat = cat.reshape(tuple(x_t.shape) + (depth,))
+    if ax != out_rank - 1:
+        cat = np.moveaxis(cat, -1, ax)
+    return cat
+
+
+def _check_spatial_rank(ndim, op_name):
+    if ndim not in (3, 4, 5):
+        raise ValueError(
+            f"`{op_name}` expects a 3D, 4D, or 5D tensor (1D, 2D, or 3D "
+            f"spatial dimensions), got rank {ndim}."
+        )
+
+
+def _validate_non_empty_spatial(in_spatial, out_spatial, op_name):
+    for in_s, out_s in zip(in_spatial, out_spatial):
+        if in_s is not None and in_s > 0 and out_s is not None and out_s <= 0:
+            raise ValueError(
+                f"`{op_name}` resulted in an empty output spatial shape "
+                f"{tuple(out_spatial)} for input spatial shape "
+                f"{tuple(in_spatial)}."
+            )
+
+
+def _to_channels_first(x, data_format):
+    if data_format == "channels_first":
+        return x
+    perm = (0, x.ndim - 1, *range(1, x.ndim - 1))
+    if tracing.is_symbolic(x):
+        return numpy_ops.transpose(x, perm)
+    return np.transpose(x, perm)
+
+
+def _from_channels_first(x, data_format):
+    if data_format == "channels_first":
+        return x
+    perm = (0, *range(2, x.ndim), 1)
+    if tracing.is_symbolic(x):
+        return numpy_ops.transpose(x, perm)
+    return np.transpose(x, perm)
+
+
+def _same_pads_static(in_spatial, k_spatial, strides, dilations):
+    pads_begin, pads_end = [], []
+    for in_s, k_s, st, dil in zip(in_spatial, k_spatial, strides, dilations):
+        ek = (k_s - 1) * dil + 1
+        out_s = (in_s + st - 1) // st
+        pad_needed = max(0, (out_s - 1) * st + ek - in_s)
+        pb = pad_needed // 2
+        pads_begin.append(pb)
+        pads_end.append(pad_needed - pb)
+    return pads_begin, pads_end
+
+
+def _pad_dynamic_same(x_nc, k_spatial, strides, dilations, constant_value=None):
+    """Pads `x_nc` `(B, C, *spatial)` symbolically for clamped `padding='same'`."""
+    dims = tracing.emit_shape(x_nc)
+    zero_1d = tracing.constant([0], "int64")
+    two_1d = tracing.constant([2], "int64")
+    spec_1d = tracing.ONNXKerasTensor((1,), "int64")
+    begins = [zero_1d, zero_1d]
+    ends = [zero_1d, zero_1d]
+    padded_shape = [x_nc.shape[0], x_nc.shape[1]]
+    for i, (k_s, st, dil) in enumerate(zip(k_spatial, strides, dilations)):
+        ek = (int(k_s) - 1) * int(dil) + 1
+        in_s = core.slice(dims, [2 + i], [1])
+        st_c = tracing.constant([int(st)], "int64")
+        in_plus = tracing.emit(
+            "Add", [in_s, tracing.constant([int(st) - 1], "int64")], spec_1d
+        )
+        out_s = tracing.emit("Div", [in_plus, st_c], spec_1d)
+        out_m1 = tracing.emit(
+            "Sub", [out_s, tracing.constant([1], "int64")], spec_1d
+        )
+        span = tracing.emit("Mul", [out_m1, st_c], spec_1d)
+        req = tracing.emit(
+            "Add", [span, tracing.constant([ek], "int64")], spec_1d
+        )
+        raw_pad = tracing.emit("Sub", [req, in_s], spec_1d)
+        pad_needed = tracing.emit("Max", [zero_1d, raw_pad], spec_1d)
+        pb = tracing.emit("Div", [pad_needed, two_1d], spec_1d)
+        pe = tracing.emit("Sub", [pad_needed, pb], spec_1d)
+        begins.append(pb)
+        ends.append(pe)
+        if x_nc.shape[2 + i] is not None:
+            s_val = x_nc.shape[2 + i]
+            o_val = (s_val + st - 1) // st
+            pn_val = max(0, (o_val - 1) * st + ek - s_val)
+            padded_shape.append(s_val + pn_val)
+        else:
+            padded_shape.append(None)
+    pads_1d = numpy_ops.concatenate(begins + ends, axis=0)
+    pad_inputs = [x_nc, pads_1d]
+    if constant_value is not None:
+        pad_inputs.append(tracing.constant(constant_value, x_nc.dtype))
+    return tracing.emit(
+        "Pad",
+        pad_inputs,
+        tracing.ONNXKerasTensor(padded_shape, x_nc.dtype),
+        mode="constant",
+    )
+
+
+def _eager_conv_nc(x_nc, w_oik, strides, pads_begin, pads_end, dilations, groups):
+    n_spatial = x_nc.ndim - 2
+    b, c_in = x_nc.shape[:2]
+    c_out = w_oik.shape[0]
+    k_shape = w_oik.shape[2:]
+    ek = tuple((k - 1) * d + 1 for k, d in zip(k_shape, dilations))
+    out_spatial = []
+    for i in range(n_spatial):
+        in_s = x_nc.shape[2 + i]
+        padded = in_s + pads_begin[i] + pads_end[i]
+        if in_s > 0 and padded < ek[i]:
+            raise ValueError(
+                "`conv` resulted in an empty spatial dimension along axis "
+                f"{i} for input shape {x_nc.shape}."
+            )
+        out_s = 0 if in_s == 0 else (padded - ek[i]) // strides[i] + 1
+        out_spatial.append(out_s)
+    if b == 0 or c_out == 0 or any(s == 0 for s in out_spatial):
+        return np.zeros((b, c_out, *out_spatial), dtype=x_nc.dtype)
+
+    if any(pads_begin) or any(pads_end):
+        pad_spec = [(0, 0), (0, 0)] + list(zip(pads_begin, pads_end))
+        x_pad = np.pad(x_nc, pad_spec, mode="constant")
+    else:
+        x_pad = x_nc
+
+    win = np.lib.stride_tricks.sliding_window_view(
+        x_pad, ek, axis=tuple(range(2, 2 + n_spatial))
+    )
+    slices = [slice(None), slice(None)]
+    slices.extend(slice(None, None, s) for s in strides)
+    slices.extend(slice(None, None, d) for d in dilations)
+    win = win[tuple(slices)]
+
+    orig_dtype = x_nc.dtype
+    work_dtype = np.float32 if orig_dtype == np.float16 else orig_dtype
+    c_per_g = c_in // groups
+    o_per_g = c_out // groups
+    win_g = win.reshape(
+        (b, groups, c_per_g, *out_spatial, *k_shape)
+    ).astype(work_dtype, copy=False)
+    w_g = w_oik.reshape(
+        (groups, o_per_g, c_per_g, *k_shape)
+    ).astype(work_dtype, copy=False)
+
+    sp_letters = "xyz"[:n_spatial]
+    k_letters = "uvw"[:n_spatial]
+    eq = f"bgc{sp_letters}{k_letters},goc{k_letters}->bgo{sp_letters}"
+    out = np.einsum(eq, win_g, w_g)
+    return out.reshape((b, c_out, *out_spatial)).astype(orig_dtype, copy=False)
+
+
+def conv(
+    inputs,
+    kernel,
+    strides=1,
+    padding="valid",
+    data_format=None,
+    dilation_rate=1,
+):
+    data_format = standardize_data_format(data_format)
+    padding = padding.lower()
+    if padding not in ("valid", "same"):
+        raise ValueError(
+            f"`padding` must be 'valid' or 'same', received {padding!r}."
+        )
+    x_t = inputs if tracing.is_symbolic(inputs) else core.convert_to_tensor(inputs)
+    k_t = kernel if tracing.is_symbolic(kernel) else core.convert_to_tensor(kernel)
+    _check_spatial_rank(x_t.ndim, "conv")
+    if k_t.ndim != x_t.ndim:
+        raise ValueError(
+            f"`kernel` rank ({k_t.ndim}) must match `inputs` rank ({x_t.ndim})."
+        )
+    n_spatial = x_t.ndim - 2
+    strides_t = standardize_tuple(strides, n_spatial, "strides")
+    dilations_t = standardize_tuple(dilation_rate, n_spatial, "dilation_rate")
+
+    in_ch = x_t.shape[-1] if data_format == "channels_last" else x_t.shape[1]
+    k_in_ch = k_t.shape[-2]
+    out_ch = k_t.shape[-1]
+    if k_in_ch is None or out_ch is None:
+        raise ValueError(
+            "`conv` requires static channel dimensions on `kernel`, "
+            f"got {k_t.shape}."
+        )
+    if in_ch is not None:
+        if k_in_ch <= 0 or in_ch % k_in_ch != 0:
+            raise ValueError(
+                "The number of input channels must be evenly divisible by "
+                f"kernel's input channels. Received input channels={in_ch} "
+                f"and kernel input channels={k_in_ch}."
+            )
+        groups = in_ch // k_in_ch
+    else:
+        groups = 1
+    if out_ch % groups != 0:
+        raise ValueError(
+            "The number of output filters must be evenly divisible by "
+            f"groups ({groups}), got {out_ch}."
+        )
+
+    out_shape = _op_utils().compute_conv_output_shape(
+        x_t.shape,
+        out_ch,
+        k_t.shape[:-2],
+        strides_t,
+        padding,
+        data_format,
+        dilations_t,
+    )
+    in_sp = x_t.shape[1:-1] if data_format == "channels_last" else x_t.shape[2:]
+    out_sp = out_shape[1:-1] if data_format == "channels_last" else out_shape[2:]
+    _validate_non_empty_spatial(in_sp, out_sp, "conv")
+
+    out_dtype = numpy_ops._promote(x_t, k_t)
+    w_perm = (k_t.ndim - 1, k_t.ndim - 2, *range(n_spatial))
+
+    if tracing.any_symbolic(x_t, k_t):
+        if any(k is None for k in k_t.shape[:-2]):
+            raise NotImplementedError(
+                "`conv` with unknown kernel spatial dimensions is not "
+                "implemented yet."
+            )
+        x_in = (
+            core.cast(x_t, out_dtype)
+            if tracing.is_symbolic(x_t)
+            else tracing.constant(x_t, out_dtype)
+        )
+        k_in = (
+            core.cast(k_t, out_dtype)
+            if tracing.is_symbolic(k_t)
+            else tracing.constant(k_t, out_dtype)
+        )
+        x_nc = _to_channels_first(x_in, data_format)
+        w_oik = (
+            numpy_ops.transpose(k_in, w_perm)
+            if tracing.is_symbolic(k_in)
+            else np.transpose(k_in, w_perm)
+        )
+        nc_out_shape = (out_shape[0], out_ch, *out_sp)
+        ek_t = tuple(
+            (k - 1) * d + 1 for k, d in zip(k_t.shape[:-2], dilations_t)
+        )
+        if padding == "valid" or all(ek == 1 for ek in ek_t):
+            pad_kwargs = {"auto_pad": "VALID"}
+        elif all(s is not None for s in in_sp):
+            pb, pe = _same_pads_static(
+                in_sp, k_t.shape[:-2], strides_t, dilations_t
+            )
+            pad_kwargs = {"pads": pb + pe}
+        elif all(
+            d == 1 and ek >= st
+            for d, ek, st in zip(dilations_t, ek_t, strides_t)
+        ):
+            pad_kwargs = {"auto_pad": "SAME_UPPER"}
+        else:
+            x_nc = _pad_dynamic_same(
+                x_nc, k_t.shape[:-2], strides_t, dilations_t
+            )
+            pad_kwargs = {"auto_pad": "VALID"}
+        y_nc = tracing.emit(
+            "Conv",
+            [x_nc, w_oik],
+            tracing.ONNXKerasTensor(nc_out_shape, out_dtype),
+            strides=list(strides_t),
+            dilations=list(dilations_t),
+            group=int(groups),
+            **pad_kwargs,
+        )
+        return _from_channels_first(y_nc, data_format)
+
+    x_nc = _to_channels_first(x_t.astype(out_dtype, copy=False), data_format)
+    w_oik = np.transpose(k_t.astype(out_dtype, copy=False), w_perm)
+    if padding == "valid":
+        pb = pe = (0,) * n_spatial
+    else:
+        pb, pe = _same_pads_static(x_nc.shape[2:], k_t.shape[:-2], strides_t, dilations_t)
+    y_nc = _eager_conv_nc(x_nc, w_oik, strides_t, pb, pe, dilations_t, groups)
+    return _from_channels_first(y_nc, data_format)
+
+
+def depthwise_conv(
+    inputs,
+    kernel,
+    strides=1,
+    padding="valid",
+    data_format=None,
+    dilation_rate=1,
+):
+    data_format = standardize_data_format(data_format)
+    x_t = inputs if tracing.is_symbolic(inputs) else core.convert_to_tensor(inputs)
+    k_t = kernel if tracing.is_symbolic(kernel) else core.convert_to_tensor(kernel)
+    _check_spatial_rank(x_t.ndim, "depthwise_conv")
+    if k_t.ndim != x_t.ndim:
+        raise ValueError(
+            f"`kernel` rank ({k_t.ndim}) must match `inputs` rank ({x_t.ndim})."
+        )
+    check_conv_input_channels(x_t, k_t, data_format)
+    if k_t.shape[-2] is None or k_t.shape[-1] is None:
+        raise ValueError(
+            "`depthwise_conv` requires static channel and multiplier "
+            f"dimensions on `kernel`, got {k_t.shape}."
+        )
+    grouped_shape = tuple(k_t.shape[:-2]) + (1, k_t.shape[-2] * k_t.shape[-1])
+    k_grouped = (
+        numpy_ops.reshape(k_t, grouped_shape)
+        if tracing.is_symbolic(k_t)
+        else k_t.reshape(grouped_shape)
+    )
+    return conv(
+        x_t,
+        k_grouped,
+        strides=strides,
+        padding=padding,
+        data_format=data_format,
+        dilation_rate=dilation_rate,
+    )
+
+
+def separable_conv(
+    inputs,
+    depthwise_kernel,
+    pointwise_kernel,
+    strides=1,
+    padding="valid",
+    data_format=None,
+    dilation_rate=1,
+):
+    data_format = standardize_data_format(data_format)
+    hidden = depthwise_conv(
+        inputs,
+        depthwise_kernel,
+        strides=strides,
+        padding=padding,
+        data_format=data_format,
+        dilation_rate=dilation_rate,
+    )
+    return conv(
+        hidden,
+        pointwise_kernel,
+        strides=1,
+        padding="valid",
+        data_format=data_format,
+        dilation_rate=1,
+    )
+
+
+def conv_transpose(
+    inputs,
+    kernel,
+    strides=1,
+    padding="valid",
+    output_padding=None,
+    data_format=None,
+    dilation_rate=1,
+):
+    data_format = standardize_data_format(data_format)
+    padding = padding.lower()
+    if padding not in ("valid", "same"):
+        raise ValueError(
+            f"`padding` must be 'valid' or 'same', received {padding!r}."
+        )
+    x_t = inputs if tracing.is_symbolic(inputs) else core.convert_to_tensor(inputs)
+    k_t = kernel if tracing.is_symbolic(kernel) else core.convert_to_tensor(kernel)
+    _check_spatial_rank(x_t.ndim, "conv_transpose")
+    if k_t.ndim != x_t.ndim:
+        raise ValueError(
+            f"`kernel` rank ({k_t.ndim}) must match `inputs` rank ({x_t.ndim})."
+        )
+    check_conv_transpose_input_channels(x_t, k_t, data_format)
+    n_spatial = x_t.ndim - 2
+    strides_t = standardize_tuple(strides, n_spatial, "strides")
+    dilations_t = standardize_tuple(dilation_rate, n_spatial, "dilation_rate")
+    out_pad_t = (
+        None
+        if output_padding is None
+        else standardize_tuple(
+            output_padding, n_spatial, "output_padding", allow_zero=True
+        )
+    )
+    if out_pad_t is not None:
+        for op, st in zip(out_pad_t, strides_t):
+            if op < 0 or op >= st:
+                raise ValueError(
+                    "`output_padding` must satisfy `0 <= output_padding < stride`, "
+                    f"got output_padding={out_pad_t} and strides={strides_t}."
+                )
+    if any(d is None for d in k_t.shape):
+        raise ValueError(
+            "`conv_transpose` requires static dimensions on `kernel`, "
+            f"got {k_t.shape}."
+        )
+
+    out_ch = k_t.shape[-2]
+    out_shape = compute_conv_transpose_output_shape(
+        x_t.shape,
+        k_t.shape[:-2],
+        out_ch,
+        strides_t,
+        padding,
+        out_pad_t,
+        data_format,
+        dilations_t,
+    )
+    in_sp = x_t.shape[1:-1] if data_format == "channels_last" else x_t.shape[2:]
+    out_sp = out_shape[1:-1] if data_format == "channels_last" else out_shape[2:]
+    _validate_non_empty_spatial(in_sp, out_sp, "conv_transpose")
+
+    out_dtype = numpy_ops._promote(x_t, k_t)
+    # Keras kernel: (*spatial, C_out, C_in) -> ONNX ConvTranspose: (C_in, C_out, *spatial)
+    w_perm = (k_t.ndim - 1, k_t.ndim - 2, *range(n_spatial))
+    jax_pads = compute_conv_transpose_padding_args_for_jax(
+        x_t.shape, k_t.shape, strides_t, padding, out_pad_t, dilations_t
+    )
+
+    if tracing.any_symbolic(x_t, k_t):
+        x_in = (
+            core.cast(x_t, out_dtype)
+            if tracing.is_symbolic(x_t)
+            else tracing.constant(x_t, out_dtype)
+        )
+        k_in = (
+            core.cast(k_t, out_dtype)
+            if tracing.is_symbolic(k_t)
+            else tracing.constant(k_t, out_dtype)
+        )
+        x_nc = _to_channels_first(x_in, data_format)
+        w_iok = (
+            numpy_ops.transpose(k_in, w_perm)
+            if tracing.is_symbolic(k_in)
+            else np.transpose(k_in, w_perm)
+        )
+        pads_begin, pads_end, onnx_opad, extra_right = [], [], [], []
+        for (lp, rp), k_s, st, dil in zip(
+            jax_pads, k_t.shape[:-2], strides_t, dilations_t
+        ):
+            ek = (k_s - 1) * dil + 1
+            cb = (ek - 1) - lp
+            ce = (ek - 1) - rp
+            pads_begin.append(cb)
+            if ce >= 0:
+                pads_end.append(ce)
+                onnx_opad.append(0)
+                extra_right.append(0)
+            else:
+                pads_end.append(0)
+                op = min(-ce, st - 1)
+                onnx_opad.append(op)
+                extra_right.append(-ce - op)
+
+        ct_sp = [
+            None if s is None else s - er
+            for s, er in zip(out_sp, extra_right)
+        ]
+        y_nc = tracing.emit(
+            "ConvTranspose",
+            [x_nc, w_iok],
+            tracing.ONNXKerasTensor((out_shape[0], out_ch, *ct_sp), out_dtype),
+            strides=list(strides_t),
+            dilations=list(dilations_t),
+            pads=pads_begin + pads_end,
+            output_padding=onnx_opad,
+        )
+        if any(extra_right):
+            pad_pairs = [(0, 0), (0, 0)] + [(0, er) for er in extra_right]
+            y_nc = numpy_ops.pad(y_nc, pad_pairs, mode="constant")
+        return _from_channels_first(y_nc, data_format)
+
+    x_nc = _to_channels_first(x_t.astype(out_dtype, copy=False), data_format)
+    w_iok = np.transpose(k_t.astype(out_dtype, copy=False), w_perm)
+    b, c_in = x_nc.shape[:2]
+    up_spatial = [
+        0 if s_in == 0 else (s_in - 1) * st + 1
+        for s_in, st in zip(x_nc.shape[2:], strides_t)
+    ]
+    x_up = np.zeros((b, c_in, *up_spatial), dtype=out_dtype)
+    if b > 0 and all(s > 0 for s in up_spatial):
+        up_slices = [slice(None), slice(None)] + [
+            slice(None, None, st) for st in strides_t
+        ]
+        x_up[tuple(up_slices)] = x_nc
+    pb = [lp for lp, _ in jax_pads]
+    pe = [rp for _, rp in jax_pads]
+    flip_axes = tuple(range(2, 2 + n_spatial))
+    w_oik = np.flip(w_iok, axis=flip_axes).transpose((1, 0, *flip_axes))
+    y_nc = _eager_conv_nc(
+        x_up, w_oik, (1,) * n_spatial, pb, pe, dilations_t, groups=1
+    )
+    return _from_channels_first(y_nc, data_format)
+
+
+def _pool(inputs, pool_size, strides, padding, data_format, mode):
+    data_format = standardize_data_format(data_format)
+    padding = padding.lower()
+    if padding not in ("valid", "same"):
+        raise ValueError(
+            f"`padding` must be 'valid' or 'same', received {padding!r}."
+        )
+    op_label = "max_pool" if mode == "max" else "average_pool"
+    x_t = (
+        _promote_float_input(inputs)
+        if mode == "avg"
+        else (inputs if tracing.is_symbolic(inputs) else core.convert_to_tensor(inputs))
+    )
+    _check_spatial_rank(x_t.ndim, op_label)
+    n_spatial = x_t.ndim - 2
+    pool_t = standardize_tuple(pool_size, n_spatial, "pool_size")
+    strides_t = (
+        pool_t
+        if strides is None
+        else standardize_tuple(strides, n_spatial, "strides")
+    )
+    out_shape = _op_utils().compute_pooling_output_shape(
+        x_t.shape, pool_t, strides_t, padding, data_format
+    )
+    in_sp = x_t.shape[1:-1] if data_format == "channels_last" else x_t.shape[2:]
+    out_sp = out_shape[1:-1] if data_format == "channels_last" else out_shape[2:]
+    _validate_non_empty_spatial(in_sp, out_sp, op_label)
+    x_dtype = standardize_dtype(x_t.dtype)
+
+    if tracing.is_symbolic(x_t):
+        x_nc = _to_channels_first(x_t, data_format)
+        ch = x_nc.shape[1]
+        nc_out_shape = (out_shape[0], ch, *out_sp)
+        out_spec = tracing.ONNXKerasTensor(nc_out_shape, x_dtype)
+        op_type = "MaxPool" if mode == "max" else "AveragePool"
+        extra = {"count_include_pad": 0} if mode == "avg" else {}
+        if padding == "valid" or all(p == 1 for p in pool_t):
+            y_nc = tracing.emit(
+                op_type,
+                [x_nc],
+                out_spec,
+                kernel_shape=list(pool_t),
+                strides=list(strides_t),
+                auto_pad="VALID",
+                **extra,
+            )
+        elif all(s is not None for s in in_sp):
+            pb, pe = _same_pads_static(
+                in_sp, pool_t, strides_t, (1,) * n_spatial
+            )
+            y_nc = tracing.emit(
+                op_type,
+                [x_nc],
+                out_spec,
+                kernel_shape=list(pool_t),
+                strides=list(strides_t),
+                pads=pb + pe,
+                **extra,
+            )
+        elif all(p >= st for p, st in zip(pool_t, strides_t)):
+            y_nc = tracing.emit(
+                op_type,
+                [x_nc],
+                out_spec,
+                kernel_shape=list(pool_t),
+                strides=list(strides_t),
+                auto_pad="SAME_UPPER",
+                **extra,
+            )
+        elif mode == "max":
+            fill = (
+                float(-np.inf)
+                if is_float_dtype(x_dtype)
+                else int(np.iinfo(np.dtype(x_dtype)).min)
+            )
+            x_pad = _pad_dynamic_same(
+                x_nc, pool_t, strides_t, (1,) * n_spatial, constant_value=fill
+            )
+            y_nc = tracing.emit(
+                "MaxPool",
+                [x_pad],
+                out_spec,
+                kernel_shape=list(pool_t),
+                strides=list(strides_t),
+                auto_pad="VALID",
+            )
+        else:
+            work_dtype = "float32" if x_dtype == "float16" else x_dtype
+            x_work = core.cast(x_nc, work_dtype) if work_dtype != x_dtype else x_nc
+            x_pad = _pad_dynamic_same(
+                x_work, pool_t, strides_t, (1,) * n_spatial
+            )
+            m_pad = _pad_dynamic_same(
+                numpy_ops.ones_like(x_work), pool_t, strides_t, (1,) * n_spatial
+            )
+            work_spec = tracing.ONNXKerasTensor(nc_out_shape, work_dtype)
+            num = tracing.emit(
+                "AveragePool",
+                [x_pad],
+                work_spec,
+                kernel_shape=list(pool_t),
+                strides=list(strides_t),
+                auto_pad="VALID",
+            )
+            den = tracing.emit(
+                "AveragePool",
+                [m_pad],
+                work_spec,
+                kernel_shape=list(pool_t),
+                strides=list(strides_t),
+                auto_pad="VALID",
+            )
+            y_nc = numpy_ops.divide(num, den)
+            if work_dtype != x_dtype:
+                y_nc = core.cast(y_nc, x_dtype)
+        return _from_channels_first(y_nc, data_format)
+
+    x_nc = _to_channels_first(x_t, data_format)
+    b, ch = x_nc.shape[:2]
+    if padding == "valid":
+        pb = pe = (0,) * n_spatial
+    else:
+        pb, pe = _same_pads_static(x_nc.shape[2:], pool_t, strides_t, (1,) * n_spatial)
+    if b == 0 or ch == 0 or any(s == 0 for s in out_sp):
+        y_nc = np.zeros((b, ch, *out_sp), dtype=x_nc.dtype)
+        return _from_channels_first(y_nc, data_format)
+
+    sp_axes = tuple(range(2, 2 + n_spatial))
+    win_axes = tuple(range(2 + n_spatial, 2 + 2 * n_spatial))
+    slices = [slice(None), slice(None)] + [slice(None, None, s) for s in strides_t]
+
+    if mode == "max":
+        fill = (
+            -np.inf
+            if np.issubdtype(x_nc.dtype, np.floating)
+            else np.iinfo(x_nc.dtype).min
+        )
+        if any(pb) or any(pe):
+            pad_spec = [(0, 0), (0, 0)] + list(zip(pb, pe))
+            x_pad = np.pad(x_nc, pad_spec, mode="constant", constant_values=fill)
+        else:
+            x_pad = x_nc
+        win = np.lib.stride_tricks.sliding_window_view(x_pad, pool_t, axis=sp_axes)[
+            tuple(slices)
+        ]
+        y_nc = np.max(win, axis=win_axes)
+    else:
+        work_dtype = np.float32 if x_nc.dtype == np.float16 else x_nc.dtype
+        x_work = x_nc.astype(work_dtype, copy=False)
+        if any(pb) or any(pe):
+            pad_spec = [(0, 0), (0, 0)] + list(zip(pb, pe))
+            x_pad = np.pad(x_work, pad_spec, mode="constant", constant_values=0.0)
+            mask = np.ones((1, 1, *x_nc.shape[2:]), dtype=work_dtype)
+            mask_pad = np.pad(mask, pad_spec, mode="constant", constant_values=0.0)
+            win = np.lib.stride_tricks.sliding_window_view(
+                x_pad, pool_t, axis=sp_axes
+            )[tuple(slices)]
+            cnt = np.lib.stride_tricks.sliding_window_view(
+                mask_pad, pool_t, axis=sp_axes
+            )[tuple(slices)]
+            y_nc = (np.sum(win, axis=win_axes) / np.sum(cnt, axis=win_axes)).astype(
+                x_nc.dtype, copy=False
+            )
+        else:
+            win = np.lib.stride_tricks.sliding_window_view(
+                x_work, pool_t, axis=sp_axes
+            )[tuple(slices)]
+            y_nc = np.mean(win, axis=win_axes).astype(x_nc.dtype, copy=False)
+    return _from_channels_first(y_nc, data_format)
+
+
+def max_pool(inputs, pool_size, strides=None, padding="valid", data_format=None):
+    return _pool(inputs, pool_size, strides, padding, data_format, mode="max")
+
+
+def average_pool(
+    inputs, pool_size, strides=None, padding="valid", data_format=None
+):
+    return _pool(inputs, pool_size, strides, padding, data_format, mode="avg")
+
+
+def moments(x, axes, keepdims=False, synchronized=False):
+    if synchronized:
+        raise NotImplementedError(
+            "Argument `synchronized=True` is not supported with the "
+            "onnxruntime backend."
+        )
+    mean_out, var_out, res_dtype, work_dtype = numpy_ops._mean_and_var(
+        x, axis=axes, keepdims=keepdims
+    )
+    if res_dtype == "float16":
+        f16_min = float(np.finfo(np.float16).min)
+        f16_max = float(np.finfo(np.float16).max)
+        mean_out = core.cast(numpy_ops.clip(mean_out, f16_min, f16_max), "float16")
+        var_out = core.cast(numpy_ops.clip(var_out, f16_min, f16_max), "float16")
+    elif res_dtype != work_dtype:
+        mean_out = core.cast(mean_out, res_dtype)
+        var_out = core.cast(var_out, res_dtype)
+    return mean_out, var_out
+
+
+def _can_fuse_last_axis_param(param, last_dim):
+    if param is None:
+        return True
+    p_shape = param.shape if tracing.is_symbolic(param) else np.asarray(param).shape
+    if len(p_shape) == 0 or p_shape[-1] is None:
+        return False
+    if any(d != 1 for d in p_shape[:-1]):
+        return False
+    return last_dim is None or p_shape[-1] == last_dim
+
+
+def layer_normalization(
+    x, gamma=None, beta=None, axis=-1, epsilon=None, rms_scaling=False
+):
+    eps = float(backend_epsilon() if epsilon is None else epsilon)
+    x_t = x if tracing.is_symbolic(x) else core.convert_to_tensor(x)
+    orig_dtype = standardize_dtype(x_t.dtype)
+    compute_dtype = "float64" if orig_dtype == "float64" else "float32"
+    x_w = core.cast(x_t, compute_dtype) if orig_dtype != compute_dtype else x_t
+
+    if x_w.ndim == 0:
+        out = numpy_ops.zeros_like(x_w)
+        if not rms_scaling and beta is not None:
+            b_w = (
+                core.cast(beta, compute_dtype)
+                if tracing.is_symbolic(beta)
+                else np.asarray(beta, dtype=compute_dtype)
+            )
+            out = out + b_w
+        return out if compute_dtype == orig_dtype else core.cast(out, orig_dtype)
+
+    raw_axes = [axis] if isinstance(axis, (int, np.integer)) else list(axis)
+    norm_axes = sorted({canonicalize_axis(int(a), x_w.ndim) for a in raw_axes})
+    last_dim = x_w.shape[-1]
+
+    if (
+        tracing.any_symbolic(x, gamma, beta)
+        and not rms_scaling
+        and norm_axes == [x_w.ndim - 1]
+        and (gamma is not None or last_dim is not None)
+        and _can_fuse_last_axis_param(gamma, last_dim)
+        and _can_fuse_last_axis_param(beta, last_dim)
+    ):
+        if gamma is not None:
+            s_in = tracing.as_input(gamma, compute_dtype)
+            if s_in.ndim != 1:
+                s_in = (
+                    numpy_ops.reshape(s_in, (-1,))
+                    if tracing.is_symbolic(s_in)
+                    else s_in.reshape(-1)
+                )
+        else:
+            s_in = tracing.constant(
+                np.ones((last_dim,), dtype=compute_dtype), compute_dtype
+            )
+        ln_inputs = [x_w, s_in]
+        if beta is not None:
+            b_in = tracing.as_input(beta, compute_dtype)
+            if b_in.ndim != 1:
+                b_in = (
+                    numpy_ops.reshape(b_in, (-1,))
+                    if tracing.is_symbolic(b_in)
+                    else b_in.reshape(-1)
+                )
+            ln_inputs.append(b_in)
+        out = tracing.emit(
+            "LayerNormalization",
+            ln_inputs,
+            tracing.ONNXKerasTensor(x_w.shape, compute_dtype),
+            axis=-1,
+            epsilon=eps,
+        )
+        return out if compute_dtype == orig_dtype else core.cast(out, orig_dtype)
+
+    def _broadcast_param(param):
+        if param is None:
+            return None
+        p_w = (
+            core.cast(param, compute_dtype)
+            if tracing.is_symbolic(param)
+            else np.asarray(param, dtype=compute_dtype)
+        )
+        if p_w.ndim != x_w.ndim and norm_axes != [x_w.ndim - 1]:
+            b_shape = [1] * x_w.ndim
+            x_rt_shape = None
+            for idx_k, ax_i in enumerate(norm_axes):
+                if p_w.ndim == len(norm_axes) and p_w.shape[idx_k] is not None:
+                    b_shape[ax_i] = p_w.shape[idx_k]
+                elif x_w.shape[ax_i] is not None:
+                    b_shape[ax_i] = x_w.shape[ax_i]
+                else:
+                    if x_rt_shape is None:
+                        x_rt_shape = core.shape(x_w)
+                    b_shape[ax_i] = x_rt_shape[ax_i]
+            return (
+                numpy_ops.reshape(p_w, b_shape)
+                if tracing.any_symbolic(p_w, b_shape)
+                else p_w.reshape(b_shape)
+            )
+        return p_w
+
+    mean_w, var_w = moments(x_w, axes=norm_axes, keepdims=True)
+    inv = numpy_ops.reciprocal(numpy_ops.sqrt(var_w + eps))
+    g_w = _broadcast_param(gamma)
+    if rms_scaling:
+        out = numpy_ops.multiply(x_w, inv)
+        if g_w is not None:
+            out = numpy_ops.multiply(out, g_w)
+        return out if compute_dtype == orig_dtype else core.cast(out, orig_dtype)
+
+    if g_w is not None:
+        inv = numpy_ops.multiply(inv, g_w)
+    out = numpy_ops.multiply(numpy_ops.subtract(x_w, mean_w), inv)
+    b_w = _broadcast_param(beta)
+    if b_w is not None:
+        out = numpy_ops.add(out, b_w)
+    return out if compute_dtype == orig_dtype else core.cast(out, orig_dtype)
+
+
+def rms_normalization(x, scale=None, axis=-1, epsilon=None):
+    eps = float(backend_epsilon() if epsilon is None else epsilon)
+    x_t = x if tracing.is_symbolic(x) else core.convert_to_tensor(x)
+    orig_dtype = standardize_dtype(x_t.dtype)
+    compute_dtype = "float64" if orig_dtype == "float64" else "float32"
+    x_w = core.cast(x_t, compute_dtype) if orig_dtype != compute_dtype else x_t
+    if x_w.ndim == 0:
+        x_w = numpy_ops.expand_dims(x_w, 0)
+    if isinstance(axis, (tuple, list)):
+        axis = sorted(int(a) for a in axis)
+    mean_sq = numpy_ops.mean(
+        numpy_ops.multiply(x_w, x_w), axis=axis, keepdims=True
+    )
+    inv_rms = numpy_ops.reciprocal(numpy_ops.sqrt(mean_sq + eps))
+    out = numpy_ops.multiply(x_w, inv_rms)
+    if scale is not None:
+        s_w = (
+            core.cast(scale, compute_dtype)
+            if tracing.is_symbolic(scale)
+            else np.asarray(scale, dtype=compute_dtype)
+        )
+        out = numpy_ops.multiply(out, s_w)
+    return out if compute_dtype == orig_dtype else core.cast(out, orig_dtype)
+
+
+def batch_normalization(
+    x, mean, variance, axis, offset=None, scale=None, epsilon=1e-3
+):
+    eps = float(epsilon)
+    x_t = x if tracing.is_symbolic(x) else core.convert_to_tensor(x)
+    if x_t.ndim == 0:
+        raise ValueError("`batch_normalization` requires rank >= 1.")
+    ax = canonicalize_axis(int(axis), x_t.ndim)
+    ch_dim = x_t.shape[ax]
+
+    for name, vec in (
+        ("mean", mean),
+        ("variance", variance),
+        ("offset", offset),
+        ("scale", scale),
+    ):
+        if vec is None:
+            continue
+        v_shape = vec.shape if tracing.is_symbolic(vec) else np.asarray(vec).shape
+        if len(v_shape) != 1 or (
+            ch_dim is not None and v_shape[0] is not None and v_shape[0] != ch_dim
+        ):
+            raise ValueError(
+                f"Argument `{name}` must be a 1D vector of length "
+                f"{ch_dim}, got shape {v_shape}."
+            )
+
+    orig_dtype = standardize_dtype(x_t.dtype)
+    compute_dtype = "float64" if orig_dtype == "float64" else "float32"
+
+    if tracing.any_symbolic(x_t, mean, variance, offset, scale):
+        x_w = (
+            core.cast(x_t, compute_dtype)
+            if tracing.is_symbolic(x_t)
+            else tracing.constant(x_t, compute_dtype)
+        )
+        m_w = tracing.as_input(mean, compute_dtype)
+        v_w = tracing.as_input(variance, compute_dtype)
+        if scale is not None:
+            s_w = tracing.as_input(scale, compute_dtype)
+        elif tracing.is_symbolic(m_w):
+            s_w = numpy_ops.ones_like(m_w, dtype=compute_dtype)
+        else:
+            s_w = tracing.constant(np.ones_like(m_w), compute_dtype)
+        if offset is not None:
+            b_w = tracing.as_input(offset, compute_dtype)
+        elif tracing.is_symbolic(m_w):
+            b_w = numpy_ops.zeros_like(m_w, dtype=compute_dtype)
+        else:
+            b_w = tracing.constant(np.zeros_like(m_w), compute_dtype)
+
+        was_1d = x_w.ndim == 1
+        if was_1d:
+            x_nc = (
+                numpy_ops.expand_dims(x_w, 0)
+                if tracing.is_symbolic(x_w)
+                else np.expand_dims(x_w, 0)
+            )
+            perm = None
+        elif ax != 1:
+            perm = [0, ax] + [i for i in range(1, x_w.ndim) if i != ax]
+            if ax == 0:
+                perm = [1, 0] + list(range(2, x_w.ndim))
+            x_nc = (
+                numpy_ops.transpose(x_w, perm)
+                if tracing.is_symbolic(x_w)
+                else np.transpose(x_w, perm)
+            )
+        else:
+            perm = None
+            x_nc = x_w
+
+        y_nc = tracing.emit(
+            "BatchNormalization",
+            [x_nc, s_w, b_w, m_w, v_w],
+            tracing.ONNXKerasTensor(x_nc.shape, compute_dtype),
+            epsilon=eps,
+        )
+        if was_1d:
+            out = numpy_ops.squeeze(y_nc, axis=0)
+        elif perm is not None:
+            inv_perm = [perm.index(i) for i in range(len(perm))]
+            out = numpy_ops.transpose(y_nc, inv_perm)
+        else:
+            out = y_nc
+        return out if compute_dtype == orig_dtype else core.cast(out, orig_dtype)
+
+    x_w = x_t.astype(compute_dtype, copy=False)
+    b_shape = [1] * x_w.ndim
+    b_shape[ax] = -1
+    m_b = np.asarray(mean, dtype=compute_dtype).reshape(b_shape)
+    v_b = np.asarray(variance, dtype=compute_dtype).reshape(b_shape)
+    inv = 1.0 / np.sqrt(v_b + eps)
+    if scale is not None:
+        inv = inv * np.asarray(scale, dtype=compute_dtype).reshape(b_shape)
+    out = (x_w - m_b) * inv
+    if offset is not None:
+        out = out + np.asarray(offset, dtype=compute_dtype).reshape(b_shape)
+    return out.astype(orig_dtype, copy=False)
+
+
+def dot_product_attention(
+    query,
+    key,
+    value,
+    bias=None,
+    mask=None,
+    scale=None,
+    is_causal=False,
+    flash_attention=None,
+    attn_logits_soft_cap=None,
+):
+    del flash_attention
+    if attn_logits_soft_cap is not None:
+        raise ValueError(
+            "attn_logits_soft_cap is only supported for JAX on TPU. "
+            "Set attn_logits_soft_cap=None when not using JAX on TPU."
+        )
+    q = query if tracing.is_symbolic(query) else core.convert_to_tensor(query)
+    k = key if tracing.is_symbolic(key) else core.convert_to_tensor(key)
+    v = value if tracing.is_symbolic(value) else core.convert_to_tensor(value)
+    if q.ndim != 4 or k.ndim != 4 or v.ndim != 4:
+        raise ValueError(
+            "`dot_product_attention` requires 4D `query`, `key`, and `value` "
+            f"tensors, got shapes {q.shape}, {k.shape}, {v.shape}."
+        )
+    if (
+        q.shape[3] is not None
+        and k.shape[3] is not None
+        and q.shape[3] != k.shape[3]
+    ):
+        raise ValueError(
+            "`query` and `key` must share the same head dimension, "
+            f"got {q.shape[3]} vs {k.shape[3]}."
+        )
+    if (
+        k.shape[1] is not None
+        and v.shape[1] is not None
+        and k.shape[1] != v.shape[1]
+    ):
+        raise ValueError(
+            "`key` and `value` must share the same sequence length, "
+            f"got {k.shape[1]} vs {v.shape[1]}."
+        )
+    n_heads = q.shape[2]
+    kv_heads = k.shape[2]
+    if kv_heads is not None and v.shape[2] is not None and kv_heads != v.shape[2]:
+        raise ValueError(
+            "`key` and `value` must have the same number of KV heads, "
+            f"got {kv_heads} vs {v.shape[2]}."
+        )
+    if n_heads is not None and kv_heads is not None:
+        if kv_heads <= 0 or n_heads % kv_heads != 0:
+            raise ValueError(
+                "`query` heads must be a positive multiple of `key` heads, "
+                f"got query heads={n_heads} and key heads={kv_heads}."
+            )
+        if n_heads != kv_heads:
+            groups = n_heads // kv_heads
+            k = numpy_ops.repeat(k, groups, axis=2)
+            v = numpy_ops.repeat(v, groups, axis=2)
+
+    out_dtype = numpy_ops._promote(q, k, v)
+    if not is_float_dtype(out_dtype):
+        out_dtype = dtypes.promote_to_float_dtype(out_dtype)
+    logits_dtype = "float32" if out_dtype == "float16" else out_dtype
+
+    q_f = core.cast(q, logits_dtype)
+    k_f = core.cast(k, logits_dtype)
+    if scale is None:
+        if q.shape[3] is not None:
+            scale_in = (
+                1.0 / math.sqrt(q.shape[3])
+                if tracing.is_symbolic(q_f)
+                else np.array(1.0 / math.sqrt(q.shape[3]), dtype=logits_dtype)
+            )
+        else:
+            h_dim = core.cast(core.shape(q_f)[3], logits_dtype)
+            scale_in = numpy_ops.reciprocal(numpy_ops.sqrt(h_dim))
+    elif tracing.is_symbolic(scale):
+        scale_in = core.cast(scale, logits_dtype)
+    else:
+        scale_in = (
+            float(scale)
+            if tracing.any_symbolic(q_f, k_f)
+            else np.asarray(scale, dtype=logits_dtype)
+        )
+
+    # Use `Transpose` + `MatMul` rather than `Einsum`: ONNX Runtime's CPU
+    # `Einsum` kernel divides by batch count (SIGFPE on x86_64 when batch=0),
+    # whereas `MatMul` hits MLAS AVX-512/AMX directly and handles empty batches.
+    q_bnth = numpy_ops.transpose(q_f, (0, 2, 1, 3))
+    k_bnhs = numpy_ops.transpose(k_f, (0, 2, 3, 1))
+    logits = numpy_ops.multiply(numpy_ops.matmul(q_bnth, k_bnhs), scale_in)
+    if bias is not None:
+        b_f = (
+            core.cast(bias, logits_dtype)
+            if tracing.is_symbolic(bias)
+            else np.asarray(bias, dtype=logits_dtype)
+        )
+        logits = numpy_ops.add(logits, b_f)
+
+    combined_mask = None
+    if is_causal:
+        q_len = q_f.shape[1] if q_f.shape[1] is not None else core.shape(q_f)[1]
+        k_len = k_f.shape[1] if k_f.shape[1] is not None else core.shape(k_f)[1]
+        causal_2d = numpy_ops.tril(numpy_ops.ones((q_len, k_len), dtype="bool"))
+        combined_mask = numpy_ops.expand_dims(
+            numpy_ops.expand_dims(causal_2d, 0), 0
+        )
+    if mask is not None:
+        m_bool = (
+            core.cast(mask, "bool")
+            if tracing.is_symbolic(mask)
+            else np.asarray(mask, dtype=bool)
+        )
+        combined_mask = (
+            m_bool
+            if combined_mask is None
+            else numpy_ops.logical_and(m_bool, combined_mask)
+        )
+    if combined_mask is not None:
+        large_neg = float(-0.7 * float(np.finfo(np.dtype(logits_dtype)).max))
+        neg_fill = (
+            large_neg
+            if tracing.any_symbolic(combined_mask, logits)
+            else np.array(large_neg, dtype=logits_dtype)
+        )
+        logits = numpy_ops.where(combined_mask, logits, neg_fill)
+
+    probs = core.cast(softmax(logits, axis=-1), out_dtype)
+    v_bnsh = numpy_ops.transpose(core.cast(v, out_dtype), (0, 2, 1, 3))
+    return numpy_ops.transpose(numpy_ops.matmul(probs, v_bnsh), (0, 2, 1, 3))
+
+
+__getattr__ = core.make_unimplemented_getattr("nn")

@@ -319,3 +319,123 @@ def test_weights_cannot_be_changed_in_place():
     np.testing.assert_allclose(
         model.predict(x), np.broadcast_to(dense.bias.numpy(), (2, 2))
     )
+
+
+def test_cnn_deconv_pooling_and_batchnorm_model_predict():
+    inp = keras.Input((12, 12, 3))
+    h = keras.layers.ZeroPadding2D(padding=((1, 2), (2, 1)))(inp)
+    h = keras.layers.Conv2D(6, kernel_size=3, strides=2, padding="same", activation="silu")(h)
+    h = keras.layers.BatchNormalization()(h)
+    h = keras.layers.DepthwiseConv2D(kernel_size=3, depth_multiplier=2, padding="same")(h)
+    h = keras.layers.SeparableConv2D(8, kernel_size=3, padding="valid", activation="leaky_relu")(h)
+    h = keras.layers.MaxPooling2D(pool_size=2, padding="same")(h)
+    h = keras.layers.Conv2DTranspose(4, kernel_size=3, strides=2, padding="same", activation="elu")(h)
+    h = keras.layers.AveragePooling2D(pool_size=2, padding="valid")(h)
+    out = keras.layers.GlobalAveragePooling2D()(h)
+    model = keras.Model(inp, out)
+
+    bn = next(layer for layer in model.layers if isinstance(layer, keras.layers.BatchNormalization))
+    bn.moving_mean.assign(np.linspace(-0.5, 0.5, 6, dtype="float32"))
+    bn.moving_variance.assign(np.linspace(0.5, 1.5, 6, dtype="float32"))
+
+    for batch in (1, 4, 0):
+        img = np.random.default_rng(batch + 7).normal(size=(batch, 12, 12, 3)).astype("float32")
+        predicted = model.predict(img)
+        expected = np.asarray(model(img, training=False))
+        assert predicted.shape == expected.shape == (batch, 4)
+        np.testing.assert_allclose(predicted, expected, rtol=1e-5, atol=1e-5)
+
+
+def test_bert_style_encoder_transformer_model_predict():
+    vocab_size, max_len, dim, heads = 24, 10, 12, 3
+
+    class DynamicPositionalEmbedding(keras.layers.Layer):
+        def __init__(self):
+            super().__init__()
+            self.pos_emb = keras.layers.Embedding(max_len, dim)
+
+        def call(self, tok_emb):
+            seq_len = keras.ops.shape(tok_emb)[1]
+            pos_idx = keras.ops.arange(0, seq_len, dtype="int32")
+            return tok_emb + self.pos_emb(pos_idx)
+
+    token_ids = keras.Input((None,), dtype="int32")
+    padding_mask = keras.Input((None,), dtype="bool")
+
+    tok_emb = keras.layers.Embedding(vocab_size, dim)(token_ids)
+    x = keras.layers.LayerNormalization(epsilon=1e-5)(
+        DynamicPositionalEmbedding()(tok_emb)
+    )
+
+    attn_mask = keras.ops.logical_and(
+        padding_mask[:, :, None], padding_mask[:, None, :]
+    )
+    attn_out = keras.layers.MultiHeadAttention(num_heads=heads, key_dim=dim // heads)(
+        x, x, attention_mask=attn_mask
+    )
+    x = keras.layers.LayerNormalization(epsilon=1e-5)(x + attn_out)
+    ffn = keras.layers.Dense(dim * 2, activation="gelu")(x)
+    x = keras.layers.LayerNormalization(epsilon=1e-5)(x + keras.layers.Dense(dim)(ffn))
+    cls_logits = keras.layers.Dense(2)(x[:, 0, :])
+    model = keras.Model([token_ids, padding_mask], cls_logits)
+
+    rng = np.random.default_rng(19)
+    for batch, length in ((2, 6), (3, 9), (0, 5)):
+        ids = rng.integers(0, vocab_size, size=(batch, length), dtype="int32")
+        mask = np.ones((batch, length), dtype=bool)
+        if batch > 0:
+            mask[:, -1] = False
+        pred = model.predict([ids, mask])
+        eager = np.asarray(model([ids, mask], training=False))
+        assert pred.shape == eager.shape == (batch, 2)
+        np.testing.assert_allclose(pred, eager, rtol=1e-5, atol=1e-5)
+
+
+def test_gemma_style_gqa_rope_rmsnorm_decoder_model_predict():
+    vocab_size, dim, q_heads, kv_heads, head_dim = 20, 16, 4, 2, 4
+
+    class GemmaTinyBlock(keras.Model):
+        def __init__(self):
+            super().__init__()
+            self.embed = keras.layers.Embedding(vocab_size, dim)
+            self.norm1 = keras.layers.RMSNormalization(epsilon=1e-6)
+            self.q_proj = keras.layers.EinsumDense("btd,dnh->btnh", output_shape=(None, q_heads, head_dim))
+            self.k_proj = keras.layers.EinsumDense("btd,dkh->btkh", output_shape=(None, kv_heads, head_dim))
+            self.v_proj = keras.layers.EinsumDense("btd,dkh->btkh", output_shape=(None, kv_heads, head_dim))
+            self.o_proj = keras.layers.EinsumDense("btnh,nhd->btd", output_shape=(None, dim))
+            self.norm2 = keras.layers.RMSNormalization(epsilon=1e-6)
+            self.gate = keras.layers.Dense(dim * 2)
+            self.up = keras.layers.Dense(dim * 2)
+            self.down = keras.layers.Dense(dim)
+
+        def _rope(self, x):
+            seq_len = keras.ops.shape(x)[1]
+            positions = keras.ops.cast(keras.ops.arange(0, seq_len, dtype="int32"), "float32")
+            angles = positions[None, :, None, None] * 0.1
+            first, second = keras.ops.split(x, 2, axis=-1)
+            cos_a, sin_a = keras.ops.cos(angles), keras.ops.sin(angles)
+            return keras.ops.concatenate(
+                [first * cos_a - second * sin_a, second * cos_a + first * sin_a],
+                axis=-1,
+            )
+
+        def call(self, token_ids):
+            x = self.embed(token_ids)
+            h = self.norm1(x)
+            q = self._rope(self.q_proj(h))
+            k = self._rope(self.k_proj(h))
+            v = self.v_proj(h)
+            attn = keras.ops.dot_product_attention(q, k, v, is_causal=True)
+            x = x + self.o_proj(attn)
+            h2 = self.norm2(x)
+            ffn = self.down(keras.ops.silu(self.gate(h2)) * self.up(h2))
+            return x + ffn
+
+    model = GemmaTinyBlock()
+    rng = np.random.default_rng(29)
+    for batch, length in ((2, 5), (3, 8)):
+        ids = rng.integers(0, vocab_size, size=(batch, length), dtype="int32")
+        pred = model.predict(ids)
+        eager = np.asarray(model(ids, training=False))
+        assert pred.shape == eager.shape == (batch, length, dim)
+        np.testing.assert_allclose(pred, eager, rtol=1e-5, atol=1e-5)
