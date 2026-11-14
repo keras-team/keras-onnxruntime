@@ -13,7 +13,8 @@ authors = [
 dependencies = [
     "keras>=3.0.0",
     "onnxruntime",
-    "onnx"
+    "onnx",
+    "scipy"
 ]
 
 [project.optional-dependencies]
