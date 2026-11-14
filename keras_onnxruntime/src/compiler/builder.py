@@ -1,60 +1,146 @@
-import onnx
-from onnx import helper, TensorProto
+"""Turns traced `ONNXKerasTensor` outputs into an ONNX Runtime session."""
+
 import onnxruntime as ort
-from .registry import get_builder
+from keras.src.backend.common import standardize_dtype
+from onnx import helper
+from onnx import numpy_helper
 
-class ONNXGraphBuilder:
-    def __init__(self, model):
-        self.model = model
-        self.nodes = []
-        self.initializers = []
-        self.tensor_mapping = {}
-        self.tensor_count = 0
-        self.node_count = 0
+from .tensor import constant
+from .tensor import is_symbolic
+from .tensor import to_onnx_dtype
 
-    def get_tensor_name(self, tensor_or_name):
-        if isinstance(tensor_or_name, str):
-            return tensor_or_name
-        tid = id(tensor_or_name)
-        if tid not in self.tensor_mapping:
-            self.tensor_mapping[tid] = f"t_{self.tensor_count}"
-            self.tensor_count += 1
-        return self.tensor_mapping[tid]
+OPSET_VERSION = 13
+IR_VERSION = 9
 
-    def add_node(self, op_type, input_names, output_names, **kwargs):
-        node = helper.make_node(op_type, input_names, output_names, name=f"{op_type}_{self.node_count}", **kwargs)
-        self.nodes.append(node)
-        self.node_count += 1
-        return node
-    
-    def add_initializer(self, name, tensor_proto):
-        self.initializers.append(tensor_proto)
 
-    def build_from_sequential(self, x):
-        input_shape = [None] + list(x.shape[1:])
-        X = helper.make_tensor_value_info('input', TensorProto.FLOAT, input_shape)
-        
-        current_input = 'input'
-        
-        # Traverse layers (naive Sequential trace for now)
-        for layer in getattr(self.model, "layers", []):
-            op_name = layer.__class__.__name__
-            builder_fn = get_builder(op_name)
-            if not builder_fn:
-                raise NotImplementedError(f"ONNX builder for {op_name} is not implemented yet.")
-            
-            # The builder is responsible for appending nodes to this builder instance
-            current_input = builder_fn(self, layer, current_input)
-            
-        output_shape = [None, self.model.layers[-1].units]
-        Y = helper.make_tensor_value_info('output', TensorProto.FLOAT, output_shape)
-        
-        if self.nodes:
-            self.nodes[-1].output[0] = 'output'
-            
-        graph_def = helper.make_graph(self.nodes, 'keras_onnx_model', [X], [Y], self.initializers)
-        opset = helper.make_opsetid("", 13)
-        model_def = helper.make_model(graph_def, producer_name='keras-onnxruntime', opset_imports=[opset])
-        model_def.ir_version = 9
-        
-        return ort.InferenceSession(model_def.SerializeToString())
+def _sorted_nodes(outputs):
+    """Nodes reachable from `outputs`, each after the nodes it depends on.
+
+    Iterative, since a deep model would overflow a recursive walk.
+    """
+    ordered = []
+    done = set()
+    stack = [(t.node, False) for t in outputs if t.node is not None]
+    while stack:
+        node, inputs_done = stack.pop()
+        if id(node) in done:
+            continue
+        if inputs_done:
+            done.add(id(node))
+            ordered.append(node)
+            continue
+        stack.append((node, True))
+        for x in node.inputs:
+            if is_symbolic(x) and x.node is not None:
+                stack.append((x.node, False))
+    return ordered
+
+
+def _constant_output(x):
+    """A model output that is a plain value instead of a traced tensor.
+
+    Python scalars take the Keras default dtype for their type (float32,
+    int32) instead of NumPy's 64-bit defaults.
+    """
+    if isinstance(x, (bool, int, float)):
+        return constant(x, standardize_dtype(type(x)))
+    return constant(x, None)
+
+
+def build_model(inputs, outputs):
+    """Builds an `onnx.ModelProto` computing `outputs` from `inputs`.
+
+    Args:
+        inputs: Flat list of placeholder `ONNXKerasTensor`s.
+        outputs: Flat list of traced tensors. NumPy values are allowed and
+            become constant outputs.
+
+    Returns:
+        A `(model, input_names)` tuple. `input_names[i]` is the feed name for
+        `inputs[i]`.
+    """
+    names = {}
+    initializers = []
+
+    def name_of(x):
+        key = id(x)
+        if key in names:
+            return names[key]
+        if is_symbolic(x):
+            raise ValueError(
+                "The traced graph depends on a symbolic tensor that is not "
+                f"one of the model inputs: {x}."
+            )
+        names[key] = f"const_{len(initializers)}"
+        initializers.append(numpy_helper.from_array(x, name=names[key]))
+        return names[key]
+
+    input_names = []
+    graph_inputs = []
+    for i, tensor in enumerate(inputs):
+        names[id(tensor)] = f"input_{i}"
+        input_names.append(names[id(tensor)])
+        graph_inputs.append(
+            helper.make_tensor_value_info(
+                names[id(tensor)], to_onnx_dtype(tensor.dtype), tensor.shape
+            )
+        )
+
+    outputs = [x if is_symbolic(x) else _constant_output(x) for x in outputs]
+
+    onnx_nodes = []
+    for i, node in enumerate(_sorted_nodes([x for x in outputs if is_symbolic(x)])):
+        input_names_of_node = [name_of(x) for x in node.inputs]
+        output_names = []
+        for tensor in node.outputs:
+            names[id(tensor)] = f"t_{i}_{tensor.index}"
+            output_names.append(names[id(tensor)])
+        onnx_nodes.append(
+            helper.make_node(
+                node.op_type,
+                input_names_of_node,
+                output_names,
+                name=f"{node.op_type}_{i}",
+                **node.attrs,
+            )
+        )
+
+    # Each output goes through an `Identity` so that an input or a constant
+    # returned as is, or the same tensor returned twice, still gets its own
+    # uniquely named graph output.
+    graph_outputs = []
+    for i, tensor in enumerate(outputs):
+        name = f"output_{i}"
+        onnx_nodes.append(
+            helper.make_node(
+                "Identity", [name_of(tensor)], [name], name=f"Identity_{name}"
+            )
+        )
+        # Only the rank is declared: the traced dimensions are an estimate,
+        # so no sizes are promised for the outputs.
+        graph_outputs.append(
+            helper.make_tensor_value_info(
+                name, to_onnx_dtype(tensor.dtype), [None] * len(tensor.shape)
+            )
+        )
+
+    graph = helper.make_graph(
+        onnx_nodes, "keras_onnx_model", graph_inputs, graph_outputs, initializers
+    )
+    model = helper.make_model(
+        graph,
+        producer_name="keras-onnxruntime",
+        opset_imports=[helper.make_opsetid("", OPSET_VERSION)],
+    )
+    model.ir_version = IR_VERSION
+    return model, input_names
+
+
+def build_session(inputs, outputs):
+    """Builds an `onnxruntime.InferenceSession` for the traced graph.
+
+    Returns:
+        A `(session, input_names)` tuple.
+    """
+    model, input_names = build_model(inputs, outputs)
+    return ort.InferenceSession(model.SerializeToString()), input_names

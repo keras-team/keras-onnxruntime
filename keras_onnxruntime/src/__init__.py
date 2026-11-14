@@ -11,6 +11,7 @@ from .core import convert_to_numpy
 from .core import is_tensor
 from .core import shape
 from .core import cast
+from .core import compute_output_spec
 from .variable import Variable
 
 SUPPORTS_GRADIENT = False
@@ -49,6 +50,7 @@ __all__ = [
     "is_tensor",
     "shape",
     "cast",
+    "compute_output_spec",
     "SUPPORTS_GRADIENT",
     "SUPPORTS_COMPLEX_DTYPES",
     "SUPPORTS_RAGGED_TENSORS",
