@@ -4,6 +4,7 @@ from . import ops
 from . import random
 from . import numpy
 from . import nn
+from . import math
 from . import distribution_lib
 
 from .core import convert_to_tensor
@@ -45,6 +46,7 @@ __all__ = [
     "ops",
     "numpy",
     "nn",
+    "math",
     "convert_to_tensor",
     "convert_to_numpy",
     "is_tensor",

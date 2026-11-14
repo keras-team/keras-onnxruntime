@@ -9,7 +9,7 @@ from .tensor import constant
 from .tensor import is_symbolic
 from .tensor import to_onnx_dtype
 
-OPSET_VERSION = 13
+OPSET_VERSION = 18
 IR_VERSION = 9
 
 
@@ -31,7 +31,7 @@ def _sorted_nodes(outputs):
             continue
         stack.append((node, True))
         for x in node.inputs:
-            if is_symbolic(x) and x.node is not None:
+            if x is not None and is_symbolic(x) and x.node is not None:
                 stack.append((x.node, False))
     return ordered
 
@@ -90,7 +90,9 @@ def build_model(inputs, outputs):
 
     onnx_nodes = []
     for i, node in enumerate(_sorted_nodes([x for x in outputs if is_symbolic(x)])):
-        input_names_of_node = [name_of(x) for x in node.inputs]
+        input_names_of_node = [
+            "" if x is None else name_of(x) for x in node.inputs
+        ]
         output_names = []
         for tensor in node.outputs:
             names[id(tensor)] = f"t_{i}_{tensor.index}"

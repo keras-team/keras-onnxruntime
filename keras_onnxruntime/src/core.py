@@ -23,12 +23,20 @@ def convert_to_tensor(x, dtype=None, sparse=None, ragged=None):
     if tracing.is_symbolic(x):
         # Traced path: a dtype change becomes a `Cast` node.
         return x if dtype is None else tracing.as_input(x, dtype)
-    
+
+    if dtype is None and not hasattr(x, "dtype"):
+        from keras.src.backend.common import dtypes
+        from keras.src.backend.config import floatx
+
+        flat = tree.flatten(x)
+        dtype = (
+            dtypes.result_type(*(getattr(v, "dtype", type(v)) for v in flat))
+            if flat
+            else floatx()
+        )
     tensor = np.asarray(x)
-    
     if dtype is not None:
         tensor = tensor.astype(dtype)
-        
     return tensor
 
 def convert_to_numpy(x):
@@ -59,22 +67,75 @@ def cast(x, dtype):
     return convert_to_tensor(x, dtype=dtype)
 
 def slice(inputs, start_indices, shape):
-    if tracing.any_symbolic(start_indices, shape):
-        raise NotImplementedError(
-            "`slice` with symbolic `start_indices` or `shape` is not "
-            "implemented yet for the onnxruntime backend."
+    shape_items = shape.tolist() if isinstance(shape, np.ndarray) else list(shape)
+    if not tracing.any_symbolic(inputs, start_indices, shape_items):
+        starts = [int(start) for start in start_indices]
+        ends = [
+            None if int(size) == -1 else start + int(size)
+            for start, size in zip(starts, shape_items)
+        ]
+        index = tuple(builtins.slice(start, end) for start, end in zip(starts, ends))
+        return np.asarray(inputs)[index]
+
+    x = inputs if tracing.is_symbolic(inputs) else np.asarray(inputs)
+    ndim = x.ndim
+    if len(shape_items) != ndim:
+        raise ValueError(
+            "The number of dimensions in `inputs` must match the number of "
+            f"dimensions in `shape`. Received inputs.shape={x.shape} and "
+            f"shape={shape}"
         )
-    starts = [int(start) for start in start_indices]
-    # A size of -1 means "up to the end of that dimension".
-    ends = [
-        None if size == -1 else start + int(size)
-        for start, size in zip(starts, shape)
-    ]
-    if tracing.is_symbolic(inputs):
-        spec = tracing.keras_spec("core", "Slice", inputs, starts, shape=tuple(shape))
-        return tracing.emit_slice(inputs, starts, ends, range(len(starts)), spec)
-    index = tuple(builtins.slice(start, end) for start, end in zip(starts, ends))
-    return np.asarray(inputs)[index]
+    if not tracing.any_symbolic(start_indices, shape_items):
+        starts = [int(start) for start in start_indices]
+        sizes = [int(size) for size in shape_items]
+        spec = tracing.keras_spec("core", "Slice", x, starts, shape=tuple(sizes))
+        ends = [None if size == -1 else start + size for start, size in zip(starts, sizes)]
+        return tracing.emit_slice(x, starts, ends, range(ndim), spec)
+
+    from . import numpy as numpy_ops
+
+    if tracing.is_symbolic(start_indices):
+        if start_indices.ndim != 1 or (
+            start_indices.shape[0] is not None and start_indices.shape[0] != ndim
+        ):
+            raise ValueError(
+                "The number of dimensions in `start_indices` must match the "
+                f"number of dimensions in `inputs`. Received start_indices="
+                f"{start_indices} and inputs.shape={x.shape}"
+            )
+        start_items = [start_indices[i] for i in range(ndim)]
+    else:
+        start_items = (
+            start_indices.tolist()
+            if isinstance(start_indices, np.ndarray)
+            else list(start_indices)
+        )
+        if len(start_items) != ndim:
+            raise ValueError(
+                "The number of dimensions in `start_indices` must match the "
+                f"number of dimensions in `inputs`. Received start_indices="
+                f"{start_indices} and inputs.shape={x.shape}"
+            )
+
+    int64_max = np.iinfo(np.int64).max
+    start_parts, end_parts, final_shape = [], [], []
+    for s, sz, in_dim in zip(start_items, shape_items, x.shape):
+        s_1d = numpy_ops.reshape(tracing.as_input(s, "int64"), (1,))
+        start_parts.append(s_1d)
+        if not tracing.is_symbolic(sz) and int(sz) == -1:
+            end_parts.append(tracing.constant([int64_max], "int64"))
+            final_shape.append(
+                None if (in_dim is None or tracing.is_symbolic(s)) else in_dim - int(s)
+            )
+        else:
+            sz_1d = numpy_ops.reshape(tracing.as_input(sz, "int64"), (1,))
+            end_parts.append(numpy_ops.add(s_1d, sz_1d))
+            final_shape.append(None if tracing.is_symbolic(sz) else int(sz))
+
+    starts_t = start_parts[0] if ndim == 1 else numpy_ops.concatenate(start_parts)
+    ends_t = end_parts[0] if ndim == 1 else numpy_ops.concatenate(end_parts)
+    spec = tracing.ONNXKerasTensor(final_shape, x.dtype)
+    return tracing.emit_slice(x, starts_t, ends_t, range(ndim), spec)
 
 def compute_output_spec(fn, *args, **kwargs):
     """Infers the output shapes and dtypes of `fn` by tracing it.

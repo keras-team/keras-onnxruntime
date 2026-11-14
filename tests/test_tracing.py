@@ -510,6 +510,7 @@ def test_traced_shape_matches_keras_inference():
     assert ops.slice(x, [0, 1, 0], [2, -1, 4]).shape == (2, 2, 4)
     assert ops.expand_dims(x, 1).shape == (None, 1, 3, 4)
     assert ops.tile(x, (2, 2, 1)).shape == (None, 6, 4)
+    assert ops.repeat(x, 2, axis=1).shape == (None, 6, 4)
     assert ops.repeat(x, 2, axis=2).shape == (None, 3, 8)
     assert ops.cast(x, "int32").dtype == "int32"
 
@@ -601,15 +602,25 @@ def test_symbolic_tensor_has_no_value():
         bool(x)
 
 
-def test_symbolic_comparison_raises_instead_of_returning_a_bool():
+def test_symbolic_comparisons_emit_bool_tensors_and_preserve_none_and_hashing():
     x = placeholder((None, 2), "float32")
     other = placeholder((None, 2), "float32")
-    with pytest.raises(NotImplementedError, match="Comparing"):
-        x == 0.0
-    with pytest.raises(NotImplementedError, match="Comparing"):
-        x != other
-    # Keras checks `None in shape`, and tensors are kept in sets and dicts.
+    eq = x == 0.0
+    neq = x != other
+    assert (eq.shape, eq.dtype) == ((None, 2), "bool")
+    assert (neq.shape, neq.dtype) == ((None, 2), "bool")
+
+    a = np.array([[0.0, 2.0], [3.0, 0.0]], "float32")
+    b = np.array([[1.0, 2.0], [3.0, 4.0]], "float32")
+    results, _ = run_graph([x, other], [eq, neq], [a, b])
+    assert_same(results, [a == 0.0, a != b])
+
+    # None and non-tensor objects still compare as Python values, and hashing works.
+    assert (x == None) is False  # noqa: E711
+    assert (x != None) is True  # noqa: E711
     assert None not in (x,)
+    assert (x == "not_a_tensor") is False
+    assert (x != "not_a_tensor") is True
     assert len({x, other, x}) == 2
 
 
@@ -652,6 +663,20 @@ DTYPE_SENSITIVE_OPS = {
     "subtract": lambda a: ops.subtract(a, a),
     "multiply": lambda a: ops.multiply(a, a),
     "matmul": lambda a: ops.matmul(a, a),
+    "einsum": lambda a: ops.einsum("ij,jk->ik", a, a),
+    "clip": lambda a: ops.clip(a, 0, 2),
+    "abs": ops.abs,
+    "power": lambda a: ops.power(a, a),
+    "maximum": lambda a: ops.maximum(a, a),
+    "minimum": lambda a: ops.minimum(a, a),
+    "where": lambda a: ops.where(a == a, a, a),
+    "equal": lambda a: ops.equal(a, a),
+    "greater": lambda a: ops.greater(a, a),
+    "triu": ops.triu,
+    "top_k": lambda a: ops.top_k(a, k=2)[0],
+    "rsqrt": lambda a: ops.rsqrt(a + 1),
+    "erf": ops.erf,
+    "logsumexp": lambda a: ops.logsumexp(a, axis=1),
     "sum": lambda a: ops.sum(a, axis=1),
     "mean": lambda a: ops.mean(a, axis=1),
     "max": lambda a: ops.max(a, axis=1),
@@ -659,21 +684,34 @@ DTYPE_SENSITIVE_OPS = {
 }
 
 
-FLOAT_ONLY_OPS = {"relu", "sigmoid", "softmax"}
-UNSIGNED_ARITHMETIC_OPS = {"add", "subtract", "multiply", "matmul"}
-EIGHT_BIT_OPS = {"max", "min"}
-
-
 def _must_run(name, dtype):
-    """Whether ONNX Runtime is known to support `name` on `dtype`."""
+    """Whether ONNX Runtime opset 18 is known to support `name` on `dtype`."""
+    if name == "erf":
+        return dtype in ("float16", "float32")
     if dtype in ("float32", "float64"):
         return True
+    if name in ("sigmoid", "softmax", "rsqrt", "logsumexp", "mean"):
+        return dtype == "float16"
+    if name in ("equal", "greater", "abs"):
+        return True
+    if dtype == "bool" and name in ("power", "clip", "maximum", "minimum", "where", "triu", "sum"):
+        return True
     if dtype in ("int32", "int64"):
-        return name not in FLOAT_ONLY_OPS
+        return True
+    if dtype == "int8":
+        return name in (
+            "relu", "add", "subtract", "multiply", "matmul", "einsum", "clip",
+            "maximum", "minimum", "where", "top_k", "sum", "max", "min",
+        )
+    if dtype == "uint8":
+        return name in (
+            "add", "subtract", "multiply", "clip", "maximum",
+            "minimum", "where", "top_k", "max", "min",
+        )
     if dtype in ("uint32", "uint64"):
-        return name in UNSIGNED_ARITHMETIC_OPS
-    if dtype in ("int8", "uint8"):
-        return name in EIGHT_BIT_OPS
+        if name == "where":
+            return dtype == "uint32"
+        return name in ("add", "subtract", "multiply", "matmul", "clip", "maximum", "minimum")
     return False
 
 
@@ -692,18 +730,25 @@ def test_dtype_is_computed_correctly_or_rejected_while_tracing(name, dtype):
         assert "does not support" in str(error)
         assert not must_run
         return
+    eager = np.asarray(fn(a))
+    assert traced[0].dtype == eager.dtype
     np.testing.assert_allclose(
         traced[0].astype("float64"),
-        np.asarray(fn(a)).astype("float64"),
+        eager.astype("float64"),
         rtol=1e-3,
         atol=1e-3,
     )
 
 
 def test_unsupported_dtype_error_names_the_op_and_dtype():
-    x = placeholder((None, 3), "int32")
-    with pytest.raises(NotImplementedError, match="`Relu`.*int32"):
-        ops.relu(x)
+    with pytest.raises(NotImplementedError, match="`Relu`.*uint32"):
+        ops.relu(placeholder((None, 3), "uint32"))
+    with pytest.raises(NotImplementedError, match="`Einsum`.*uint32"):
+        ops.einsum("ij,jk->ik", placeholder((3, 3), "uint32"), placeholder((3, 3), "uint32"))
+    with pytest.raises(NotImplementedError, match="`Where`.*uint64"):
+        ops.where(placeholder((3,), "bool"), placeholder((3,), "uint64"), placeholder((3,), "uint64"))
+    with pytest.raises(NotImplementedError, match="`Erf`.*float64"):
+        ops.erf(placeholder((None, 3), "float64"))
 
 
 def test_lists_and_scalars_are_accepted_next_to_tensors():
@@ -729,22 +774,24 @@ def test_eager_max_and_min_use_initial():
 def test_not_yet_supported_traced_arguments_raise():
     x = placeholder((None, 3), "float32")
     index = placeholder((), "int32")
-    with pytest.raises(NotImplementedError, match="symbolic `start_indices`"):
-        ops.slice(x, [index, 0], [1, 1])
-    with pytest.raises(NotImplementedError, match="symbolic `start_indices`"):
-        ops.slice(x, (index, 0), (1, 1))
-    with pytest.raises(NotImplementedError, match="does not support uint8"):
-        -placeholder((None, 3), "uint8")
     with pytest.raises(NotImplementedError, match="does not support bool"):
         -placeholder((None, 3), "bool")
+    with pytest.raises(TypeError, match="bool"):
+        ops.sign(placeholder((None, 3), "bool"))
     with pytest.raises(NotImplementedError, match="symbolic `repeats`"):
         numpy_ops.repeat(x, index, axis=1)
     with pytest.raises(NotImplementedError, match="unknown size"):
         ops.repeat(x, [1, 2], axis=0)
-    with pytest.raises(NotImplementedError, match="containing 0"):
-        ops.reshape(x, (0, 3))
     with pytest.raises(NotImplementedError, match="several axes"):
         nn_ops.softmax(x, axis=None)
+    with pytest.raises(NotImplementedError, match="Single-argument `where"):
+        numpy_ops.where(x > 0)
+    with pytest.raises(NotImplementedError, match="Boolean.*indexing"):
+        _ = x[x > 0]
+    with pytest.raises(NotImplementedError, match="Fancy"):
+        _ = x[[0, 1]]
+    with pytest.raises(NotImplementedError, match="Symbolic slice bounds"):
+        _ = x[:index]
 
 
 @pytest.mark.parametrize(

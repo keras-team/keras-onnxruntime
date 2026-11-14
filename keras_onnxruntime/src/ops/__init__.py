@@ -1,3 +1,4 @@
+from .. import math
 from .. import numpy
 from .. import nn
 from . import core
@@ -11,7 +12,6 @@ class _UnimplementedModule:
     def __getattr__(self, name):
         return self._missing(name)
 
-math = _UnimplementedModule("math")
 image = _UnimplementedModule("image")
 linalg = _UnimplementedModule("linalg")
 from ..core import random_seed_dtype
