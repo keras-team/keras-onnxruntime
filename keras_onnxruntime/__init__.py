@@ -1,14 +1,23 @@
 # Basic structures for Keras backend
 
+from . import ops
+from . import random
+from . import numpy
+from . import nn
+from . import distribution_lib
+
+from .core import convert_to_tensor
+from .core import convert_to_numpy
+from .core import is_tensor
+from .core import shape
+from .core import cast
+from .variable import Variable
+
 SUPPORTS_GRADIENT = False
 SUPPORTS_COMPLEX_DTYPES = False
 SUPPORTS_RAGGED_TENSORS = False
 SUPPORTS_SPARSE_TENSORS = False
-IS_THREAD_SAFE = False
-
-class Variable:
-    def __init__(self, *args, **kwargs):
-        pass
+IS_THREAD_SAFE = True
 
 class name_scope:
     def __init__(self, *args, **kwargs):
@@ -26,12 +35,6 @@ class device_scope:
     def __exit__(self, *args, **kwargs):
         pass
 
-from . import ops
-from . import random
-from . import numpy
-from . import nn
-from . import distribution_lib
-
 __all__ = [
     "Variable",
     "name_scope",
@@ -41,6 +44,11 @@ __all__ = [
     "ops",
     "numpy",
     "nn",
+    "convert_to_tensor",
+    "convert_to_numpy",
+    "is_tensor",
+    "shape",
+    "cast",
     "SUPPORTS_GRADIENT",
     "SUPPORTS_COMPLEX_DTYPES",
     "SUPPORTS_RAGGED_TENSORS",
