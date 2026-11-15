@@ -695,6 +695,12 @@ DTYPE_SENSITIVE_OPS = {
     "moments": lambda a: ops.moments(a, axes=[1])[0],
     "max": lambda a: ops.max(a, axis=1),
     "min": lambda a: ops.min(a, axis=1),
+    "any": lambda a: ops.any(a, axis=1),
+    "all": lambda a: ops.all(a, axis=1),
+    "argmax": lambda a: ops.argmax(a, axis=1),
+    "argmin": lambda a: ops.argmin(a, axis=1),
+    "cumsum": lambda a: ops.cumsum(a, axis=1),
+    "slice_update": lambda a: ops.slice_update(a, [1, 0], a[:1, :]),
     "pad": lambda a: ops.pad(a, 1),
     "take": lambda a: ops.take(a, np.array([0, 2], dtype="int32"), axis=0),
     "one_hot": lambda a: ops.one_hot(ops.cast(a, "int32"), 4, dtype=a.dtype),
@@ -751,9 +757,25 @@ def _must_run(name, dtype):
         return dtype != "float64"
     if name == "max_pool":
         return dtype in ("int8", "uint8", "float16", "float32", "float64")
+    if name in ("argmax", "argmin"):
+        return dtype in (
+            "bool",
+            "int8",
+            "uint8",
+            "int32",
+            "int64",
+            "float16",
+            "float32",
+            "float64",
+        )
+    if name == "cumsum":
+        return dtype in ("bool", "int32", "int64", "float16", "float32", "float64")
     if name == "pad":
         return dtype not in ("int16", "uint16")
-    if name in ("take", "one_hot", "equal", "greater", "abs") or name in _FLOAT_PROMOTING_OPS:
+    if (
+        name in ("take", "one_hot", "slice_update", "any", "all", "equal", "greater", "abs")
+        or name in _FLOAT_PROMOTING_OPS
+    ):
         return True
     if dtype in ("float32", "float64"):
         return True
@@ -822,6 +844,10 @@ def test_unsupported_dtype_error_names_the_op_and_dtype():
         ops.average_pool(placeholder((None, 4, 3), "float64"), pool_size=2)
     with pytest.raises(NotImplementedError, match="`Pad`.*int16"):
         ops.pad(placeholder((None, 3), "int16"), 1)
+    with pytest.raises(NotImplementedError, match="`ArgMax`.*uint32"):
+        ops.argmax(placeholder((None, 3), "uint32"), axis=1)
+    with pytest.raises(NotImplementedError, match="`CumSum`.*uint8"):
+        ops.cumsum(placeholder((None, 3), "uint8"), axis=1)
     with pytest.raises(NotImplementedError, match="`OneHot`.*int32"):
         from keras_onnxruntime.src.compiler import tensor as tracing_mod
 
@@ -845,7 +871,9 @@ def test_lists_and_scalars_are_accepted_next_to_tensors():
     assert_same(results, [np.array([3.0, 2.0], "float32")])
 
 
-@pytest.mark.parametrize("reduce", [ops.sum, ops.mean, ops.max, ops.min])
+@pytest.mark.parametrize(
+    "reduce", [ops.sum, ops.mean, ops.max, ops.min, ops.any, ops.all]
+)
 def test_eager_reduction_accepts_a_list_axis(reduce):
     numpy_fn = getattr(np, reduce.__name__)
     assert_same(reduce(X, axis=[0, 2]), numpy_fn(X, axis=(0, 2)))
@@ -875,6 +903,10 @@ def test_not_yet_supported_traced_arguments_raise():
         nn_ops.moments(x, axes=[1], synchronized=True)
     with pytest.raises(NotImplementedError, match="Symbolic `dropout`"):
         random_ops.dropout(x, 0.5)
+    with pytest.raises(NotImplementedError, match="Symbolic `while_loop`"):
+        backend_ops.core.while_loop(lambda v: True, lambda v: v, (x,))
+    with pytest.raises(NotImplementedError, match="Symbolic `cond`"):
+        backend_ops.core.cond(placeholder((), "bool"), lambda: 1, lambda: 0)
     with pytest.raises(NotImplementedError, match="Single-argument `where"):
         numpy_ops.where(x > 0)
     with pytest.raises(NotImplementedError, match="Boolean.*indexing"):

@@ -137,6 +137,197 @@ def slice(inputs, start_indices, shape):
     spec = tracing.ONNXKerasTensor(final_shape, x.dtype)
     return tracing.emit_slice(x, starts_t, ends_t, range(ndim), spec)
 
+
+def slice_update(inputs, start_indices, updates):
+    if not tracing.any_symbolic(inputs, start_indices, updates):
+        out = np.array(convert_to_tensor(inputs), copy=True)
+        upd = np.asarray(updates, dtype=out.dtype)
+        if upd.ndim != out.ndim:
+            raise ValueError(
+                "`updates` must have the same rank as `inputs`. "
+                f"Received updates.shape={upd.shape} and inputs.shape={out.shape}."
+            )
+        starts = (
+            start_indices.tolist()
+            if isinstance(start_indices, np.ndarray)
+            else list(start_indices)
+        )
+        if len(starts) != out.ndim:
+            raise ValueError(
+                "Length of `start_indices` must match rank of `inputs`. "
+                f"Received start_indices={start_indices} for shape {out.shape}."
+            )
+        slices = []
+        for ax, (s, in_d, u_d) in enumerate(zip(starts, out.shape, upd.shape)):
+            if u_d > in_d:
+                raise ValueError(
+                    f"`updates` size ({u_d}) cannot exceed `inputs` size ({in_d}) "
+                    f"along axis {ax}."
+                )
+            s_val = int(s) + in_d if int(s) < 0 else int(s)
+            s_clamped = 0 if in_d == 0 else builtins.min(builtins.max(0, s_val), in_d - u_d)
+            slices.append(builtins.slice(s_clamped, s_clamped + u_d))
+        out[tuple(slices)] = upd
+        return out
+
+    from . import numpy as numpy_ops
+
+    x_t = inputs if tracing.is_symbolic(inputs) else np.asarray(inputs)
+    x_dtype = x_t.dtype if tracing.is_symbolic(x_t) else str(x_t.dtype)
+    u_raw = updates if tracing.is_symbolic(updates) else np.asarray(updates)
+    if u_raw.ndim != x_t.ndim:
+        raise ValueError(
+            "`updates` must have the same rank as `inputs`. "
+            f"Received updates.shape={u_raw.shape} and inputs.shape={x_t.shape}."
+        )
+    ndim = x_t.ndim
+    for ax, (in_d, u_d) in enumerate(zip(x_t.shape, u_raw.shape)):
+        if in_d is not None and u_d is not None and u_d > in_d:
+            raise ValueError(
+                f"`updates` size ({u_d}) cannot exceed `inputs` size ({in_d}) "
+                f"along axis {ax}."
+            )
+
+    if tracing.is_symbolic(start_indices):
+        if start_indices.ndim != 1 or (
+            start_indices.shape[0] is not None and start_indices.shape[0] != ndim
+        ):
+            raise ValueError(
+                "Length of `start_indices` must match rank of `inputs`. "
+                f"Received start_indices={start_indices} for shape {x_t.shape}."
+            )
+        start_items = [start_indices[i] for i in range(ndim)]
+    else:
+        start_items = (
+            start_indices.tolist()
+            if isinstance(start_indices, np.ndarray)
+            else list(start_indices)
+        )
+        if len(start_items) != ndim:
+            raise ValueError(
+                "Length of `start_indices` must match rank of `inputs`. "
+                f"Received start_indices={start_indices} for shape {x_t.shape}."
+            )
+
+    u_t = (
+        cast(u_raw, x_dtype)
+        if tracing.is_symbolic(u_raw)
+        else tracing.constant(u_raw, x_dtype)
+    )
+    if ndim == 0:
+        return u_t
+
+    int64_max = np.iinfo(np.int64).max
+    zero_1d = tracing.constant([0], "int64")
+    max_1d = tracing.constant([int64_max], "int64")
+
+    def _update_from_axis(cur, ax):
+        if ax == ndim:
+            return u_t
+        s = start_items[ax]
+        in_d = cur.shape[ax]
+        u_d = u_t.shape[ax]
+        cur_sym = cur if tracing.is_symbolic(cur) else tracing.constant(cur, x_dtype)
+
+        if not tracing.is_symbolic(s) and in_d is not None and u_d is not None:
+            s_val = int(s) + in_d if int(s) < 0 else int(s)
+            s_clamped = (
+                0 if in_d == 0 else builtins.min(builtins.max(0, s_val), in_d - u_d)
+            )
+            if s_clamped == 0 and in_d == u_d:
+                return _update_from_axis(cur, ax + 1)
+            s_1d = tracing.constant([s_clamped], "int64")
+            u_1d = tracing.constant([u_d], "int64")
+            b_dim = s_clamped
+            a_dim = in_d - s_clamped - u_d
+        else:
+            dim_1d = (
+                tracing.constant([in_d], "int64")
+                if in_d is not None
+                else slice(tracing.emit_shape(cur_sym), [ax], [1])
+            )
+            u_1d = (
+                tracing.constant([u_d], "int64")
+                if u_d is not None
+                else slice(tracing.emit_shape(u_t), [ax], [1])
+            )
+            raw_s = numpy_ops.reshape(tracing.as_input(s, "int64"), (1,))
+            s_pos = numpy_ops.where(
+                numpy_ops.less(raw_s, zero_1d),
+                numpy_ops.add(raw_s, dim_1d),
+                raw_s,
+            )
+            max_s = numpy_ops.maximum(zero_1d, numpy_ops.subtract(dim_1d, u_1d))
+            s_1d = numpy_ops.minimum(numpy_ops.maximum(s_pos, zero_1d), max_s)
+            b_dim = None
+            a_dim = None
+
+        end_1d = numpy_ops.add(s_1d, u_1d)
+        before_shape = list(cur_sym.shape)
+        before_shape[ax] = b_dim
+        before = tracing.emit_slice(
+            cur_sym,
+            zero_1d,
+            s_1d,
+            [ax],
+            tracing.ONNXKerasTensor(before_shape, x_dtype),
+        )
+        after_shape = list(cur_sym.shape)
+        after_shape[ax] = a_dim
+        after = tracing.emit_slice(
+            cur_sym,
+            end_1d,
+            max_1d,
+            [ax],
+            tracing.ONNXKerasTensor(after_shape, x_dtype),
+        )
+        if ax == ndim - 1:
+            mid_updated = u_t
+        else:
+            mid_shape = list(cur_sym.shape)
+            mid_shape[ax] = u_d
+            mid = tracing.emit_slice(
+                cur_sym,
+                s_1d,
+                end_1d,
+                [ax],
+                tracing.ONNXKerasTensor(mid_shape, x_dtype),
+            )
+            mid_updated = _update_from_axis(mid, ax + 1)
+        return numpy_ops.concatenate([before, mid_updated, after], axis=ax)
+
+    return _update_from_axis(x_t, 0)
+
+
+def while_loop(cond, body, loop_vars, maximum_iterations=None):
+    if tracing.any_symbolic(loop_vars, maximum_iterations):
+        raise NotImplementedError(
+            "Symbolic `while_loop` is not implemented yet for the "
+            "onnxruntime backend."
+        )
+    current_iter = 0
+    is_seq = isinstance(loop_vars, (tuple, list))
+    cur = tuple(loop_vars) if is_seq else (loop_vars,)
+    cur = tree.map_structure(convert_to_tensor, cur)
+    while bool(cond(*cur)) and (
+        maximum_iterations is None or current_iter < int(maximum_iterations)
+    ):
+        cur = body(*cur)
+        if not isinstance(cur, (list, tuple)):
+            cur = (cur,)
+        cur = tuple(tree.map_structure(convert_to_tensor, cur))
+        current_iter += 1
+    return cur if is_seq else cur[0]
+
+
+def cond(pred, true_fn, false_fn):
+    if tracing.is_symbolic(pred):
+        raise NotImplementedError(
+            "Symbolic `cond` is not implemented yet for the onnxruntime backend."
+        )
+    return true_fn() if bool(pred) else false_fn()
+
+
 def compute_output_spec(fn, *args, **kwargs):
     """Infers the output shapes and dtypes of `fn` by tracing it.
 
