@@ -25,7 +25,9 @@ import os
 import sys
 import time
 
-backend_name, repo_root, work_dir, include_bert_base = sys.argv[1:5]
+backend_name, repo_root, work_dir, include_bert_base, include_gemma_2b = (
+    sys.argv[1:6]
+)
 if backend_name == "onnxruntime":
     os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
 os.environ["KERAS_BACKEND"] = backend_name
@@ -123,6 +125,22 @@ results["models"]["gemma2_causal_lm"] = {
     "median_ms": g2_ms,
 }
 
+# 5. Full pretrained Gemma 2B (2.5B parameters, ~10 GB fp32 — 5x the 2 GB protobuf limit).
+if include_gemma_2b == "1":
+    gemma_2b = keras_hub.models.GemmaCausalLM.from_preset(
+        "gemma_2b_en", preprocessor=None
+    )
+    g2b_in = {
+        "token_ids": np.array([[2, 651, 9456, 576, 2793, 603, 0, 0]], dtype="int32"),
+        "padding_mask": np.array([[1, 1, 1, 1, 1, 1, 0, 0]], dtype="int32"),
+    }
+    g2b_out, g2b_ms = _bench_predict(gemma_2b, g2b_in, warmup=1, runs=3)
+    results["models"]["gemma_2b_en"] = {
+        "params": int(gemma_2b.count_params()),
+        "logits": np.asarray(g2b_out[:, :6, :64], dtype="float32").tolist(),
+        "median_ms": g2b_ms,
+    }
+
 out_file = os.path.join(work_dir, f"{backend_name}.json")
 with open(out_file, "w") as f:
     json.dump(results, f)
@@ -138,10 +156,16 @@ def main():
         action="store_true",
         help="Skip the 109.5M-parameter bert_base_en_uncased checkpoint.",
     )
+    parser.add_argument(
+        "--include-gemma-2b",
+        action="store_true",
+        help="Include the 2.5B-parameter (~10 GB fp32) gemma_2b_en checkpoint.",
+    )
     parser.add_argument("--json-out", default=None)
     args = parser.parse_args()
 
     include_bb = "0" if args.skip_bert_base else "1"
+    include_g2b = "1" if args.include_gemma_2b else "0"
     with tempfile.TemporaryDirectory() as tmp:
         worker_path = os.path.join(tmp, "worker.py")
         with open(worker_path, "w") as f:
@@ -153,7 +177,15 @@ def main():
         ):
             print(f"Running {backend_name} benchmark via {py_bin} ...", flush=True)
             subprocess.run(
-                [py_bin, worker_path, backend_name, REPO_ROOT, tmp, include_bb],
+                [
+                    py_bin,
+                    worker_path,
+                    backend_name,
+                    REPO_ROOT,
+                    tmp,
+                    include_bb,
+                    include_g2b,
+                ],
                 check=True,
             )
 

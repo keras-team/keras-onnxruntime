@@ -121,6 +121,18 @@ class ONNXKerasTensor:
     def __rtruediv__(self, other):
         return self._numpy_ops().divide(other, self)
 
+    def __floordiv__(self, other):
+        return self._numpy_ops().floor_divide(self, other)
+
+    def __rfloordiv__(self, other):
+        return self._numpy_ops().floor_divide(other, self)
+
+    def __mod__(self, other):
+        return self._numpy_ops().mod(self, other)
+
+    def __rmod__(self, other):
+        return self._numpy_ops().mod(other, self)
+
     def __pow__(self, other):
         return self._numpy_ops().power(self, other)
 
@@ -374,7 +386,12 @@ def any_symbolic(*xs):
 
 
 def to_onnx_dtype(dtype):
-    return helper.np_dtype_to_tensor_dtype(np.dtype(standardize_dtype(dtype)))
+    dt = standardize_dtype(dtype)
+    if dt == "bfloat16":
+        from onnx import TensorProto
+
+        return TensorProto.BFLOAT16
+    return helper.np_dtype_to_tensor_dtype(np.dtype(dt))
 
 
 def constant(value, dtype):
@@ -432,6 +449,8 @@ _SUPPORTED_DTYPES = {
     "AveragePool": {"float16", "float32"},
     "Pad": (_ALL_NUMERIC - {"int16", "uint16"}) | {"bool"},
     "Gather": _ALL_NUMERIC | {"bool"},
+    "GatherElements": _ALL_NUMERIC | {"bool"},
+    "ScatterND": _ALL_NUMERIC | {"bool"},
     "OneHot": {"int64", "float16", "float32"},
     "LayerNormalization": _FLOATS,
     "BatchNormalization": _FLOATS,
@@ -459,14 +478,27 @@ _SUPPORTED_DTYPES = {
     "LessOrEqual": _ALL_NUMERIC,
     "And": {"bool"},
     "Or": {"bool"},
+    "Xor": {"bool"},
     "Not": {"bool"},
+    "BitwiseAnd": _ALL_INTS,
+    "BitwiseOr": _ALL_INTS,
+    "BitwiseXor": _ALL_INTS,
+    "BitwiseNot": _ALL_INTS,
+    "BitShift": {"uint8", "uint16", "uint32", "uint64"},
     "Range": {"int16", "int32", "int64", "float32", "float64"},
     "Trilu": _FLOATS | {"bool", "int32", "int64"},
     "ReduceSum": _REDUCIBLE,
+    "ReduceProd": _REDUCIBLE,
     "ReduceMean": _REDUCIBLE,
     "ReduceMax": _REDUCIBLE | {"int8", "uint8"},
     "ReduceMin": _REDUCIBLE | {"int8", "uint8"},
     "ReduceLogSumExp": _ARITHMETIC_32_64,
+    "Floor": _FLOATS,
+    "Ceil": _FLOATS,
+    "Round": _FLOATS,
+    "IsNaN": _FLOATS,
+    "IsInf": {"float32", "float64"},
+    "Resize": _FLOATS,
 }
 
 

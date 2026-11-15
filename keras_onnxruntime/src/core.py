@@ -354,6 +354,106 @@ def compute_output_spec(fn, *args, **kwargs):
 def random_seed_dtype():
     return "int32"
 
+
+class custom_gradient:
+    """Pass-through custom_gradient decorator for forward-only inference."""
+
+    def __init__(self, fun):
+        self.fun = fun
+
+    def __call__(self, *args, **kwargs):
+        outputs, _ = self.fun(*args, **kwargs)
+        return outputs
+
+
+def remat(f):
+    return f
+
+
+def unstack(x, num=None, axis=0):
+    if tracing.is_symbolic(x):
+        from . import numpy as numpy_ops
+
+        ax = axis if axis >= 0 else x.ndim + axis
+        n = x.shape[ax] if num is None else int(num)
+        if n is None:
+            raise NotImplementedError(
+                "Symbolic `unstack` along an axis of unknown size requires `num`."
+            )
+        if n == 0:
+            return []
+        parts = numpy_ops.split(x, n, axis=ax)
+        return [numpy_ops.squeeze(p, axis=ax) for p in parts]
+    arr = convert_to_tensor(x)
+    return list(np.moveaxis(arr, axis, 0))
+
+
+def fori_loop(lower, upper, body_fun, init_val):
+    if tracing.any_symbolic(lower, upper) or any(
+        tracing.is_symbolic(v) for v in tree.flatten(init_val)
+    ):
+        raise NotImplementedError(
+            "Symbolic `fori_loop` is not implemented yet for the onnxruntime backend."
+        )
+    val = init_val
+    for i in range(int(lower), int(upper)):
+        val = body_fun(i, val)
+    return val
+
+
+def scatter(indices, values, shape):
+    if tracing.any_symbolic(indices, values, shape):
+        raise NotImplementedError(
+            "Symbolic `scatter` is not implemented yet for the onnxruntime backend."
+        )
+    indices = convert_to_tensor(indices)
+    values = convert_to_tensor(values)
+    zeros = np.zeros(shape, dtype=values.dtype)
+    index_length = indices.shape[-1]
+    value_shape = shape[index_length:]
+    indices = np.reshape(indices, [-1, index_length])
+    values = np.reshape(values, [-1] + list(value_shape))
+    np.add.at(zeros, tuple(indices.T), values)
+    return zeros
+
+
+def scatter_update(inputs, indices, updates, reduction=None):
+    red_map = {
+        None: "none",
+        "add": "add",
+        "max": "max",
+        "min": "min",
+        "mul": "mul",
+    }
+    if reduction not in red_map:
+        raise ValueError(f"Unsupported reduction: {reduction}")
+    if tracing.any_symbolic(inputs, indices, updates):
+        in_t = inputs if tracing.is_symbolic(inputs) else convert_to_tensor(inputs)
+        dt = in_t.dtype if tracing.is_symbolic(in_t) else in_t.dtype.name
+        data_in = in_t if tracing.is_symbolic(in_t) else tracing.as_input(in_t, dt)
+        idx_in = tracing.as_input(indices, "int64")
+        upd_in = tracing.as_input(updates, dt)
+        return tracing.emit(
+            "ScatterND",
+            [data_in, idx_in, upd_in],
+            tracing.ONNXKerasTensor(data_in.shape, dt),
+            reduction=red_map[reduction],
+        )
+    out = np.array(convert_to_tensor(inputs), copy=True)
+    idx = tuple(np.moveaxis(np.asarray(indices), -1, 0))
+    upd = convert_to_tensor(updates, dtype=out.dtype)
+    if reduction is None:
+        out[idx] = upd
+    elif reduction == "add":
+        np.add.at(out, idx, upd)
+    elif reduction == "max":
+        np.maximum.at(out, idx, upd)
+    elif reduction == "min":
+        np.minimum.at(out, idx, upd)
+    elif reduction == "mul":
+        np.multiply.at(out, idx, upd)
+    return out
+
 def make_unimplemented_getattr(module_name):
     """Module `__getattr__` that fails loudly for ops that do not exist yet.
 
