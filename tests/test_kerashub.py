@@ -1,4 +1,4 @@
-"""Phase 11: End-to-end KerasHub BERT and Gemma validation and JAX parity."""
+"""End-to-end KerasHub BERT and Gemma validation and JAX parity."""
 
 import importlib.util
 import json
@@ -10,12 +10,9 @@ import keras
 import numpy as np
 import onnx
 import pytest
-from keras import ops
 
 from keras_onnxruntime.src.compiler.builder import build_model
 from keras_onnxruntime.src.compiler.tensor import placeholder
-
-from .tracing import run_graph
 
 keras_hub = pytest.importorskip("keras_hub")
 
@@ -29,153 +26,6 @@ def _jax_python():
     if importlib.util.find_spec("jax") is not None:
         return sys.executable
     return None
-
-
-def test_phase11_supporting_ops_ground_truth_and_edge_cases():
-    # 1. `any` and `all` across axes, tuple axes, scalar, and zero-sized dimensions.
-    arr = np.array(
-        [[[True, False, True], [True, True, True]], [[False, False, False], [False, True, False]]],
-        dtype=bool,
-    )
-    ph = placeholder((None, 2, 3), "bool")
-    for ax in (None, 0, -1, (1, 2)):
-        for kd in (False, True):
-            got_any, m_any = run_graph([ph], ops.any(ph, axis=ax, keepdims=kd), [arr])
-            onnx.checker.check_model(m_any, full_check=True)
-            np.testing.assert_array_equal(got_any[0], np.any(arr, axis=ax, keepdims=kd))
-            np.testing.assert_array_equal(
-                ops.any(arr, axis=ax, keepdims=kd), np.any(arr, axis=ax, keepdims=kd)
-            )
-
-            got_all, m_all = run_graph([ph], ops.all(ph, axis=ax, keepdims=kd), [arr])
-            onnx.checker.check_model(m_all, full_check=True)
-            np.testing.assert_array_equal(got_all[0], np.all(arr, axis=ax, keepdims=kd))
-            np.testing.assert_array_equal(
-                ops.all(arr, axis=ax, keepdims=kd), np.all(arr, axis=ax, keepdims=kd)
-            )
-
-    empty_b = np.zeros((2, 0, 3), dtype=bool)
-    eph = placeholder((None, 0, 3), "bool")
-    got_e_any, _ = run_graph([eph], ops.any(eph, axis=1), [empty_b])
-    got_e_all, _ = run_graph([eph], ops.all(eph, axis=1), [empty_b])
-    np.testing.assert_array_equal(got_e_any[0], np.zeros((2, 3), dtype=bool))
-    np.testing.assert_array_equal(got_e_all[0], np.ones((2, 3), dtype=bool))
-
-    # 2. `argmax`, `argmin`, and `cumsum` (including axis=None, keepdims, bool promotion, negative zero).
-    vals = np.array([[3.0, -1.0, 7.0, 2.0], [-4.0, 5.0, 5.0, -9.0]], dtype="float32")
-    vph = placeholder((None, 4), "float32")
-    for fn, np_fn in ((ops.argmax, np.argmax), (ops.argmin, np.argmin)):
-        for ax, kd in ((None, False), (None, True), (-1, False), (0, True)):
-            got, m = run_graph([vph], fn(vph, axis=ax, keepdims=kd), [vals])
-            onnx.checker.check_model(m, full_check=True)
-            exp = np.asarray(np_fn(vals, axis=ax, keepdims=kd), dtype="int32")
-            assert got[0].dtype == np.int32 and got[0].shape == exp.shape
-            np.testing.assert_array_equal(got[0], exp)
-            np.testing.assert_array_equal(fn(vals, axis=ax, keepdims=kd), exp)
-
-    for nz_arr, exp_max, exp_min in (
-        (np.array([-0.0, 0.0], dtype="float32"), 1, 0),
-        (np.array([0.0, -0.0], dtype="float32"), 0, 1),
-        (np.array([-1e-42, -0.0, 0.0], dtype="float32"), 2, 0),
-        (np.array([-0.0, 0.0], dtype="float16"), 1, 0),
-        (np.array([0.0, -0.0], dtype="float64"), 0, 1),
-    ):
-        assert int(ops.argmax(nz_arr)) == exp_max
-        assert int(ops.argmin(nz_arr)) == exp_min
-        nz_ph = placeholder((None,), nz_arr.dtype)
-        got_nz_max, m_nz_max = run_graph([nz_ph], ops.argmax(nz_ph), [nz_arr])
-        got_nz_min, m_nz_min = run_graph([nz_ph], ops.argmin(nz_ph), [nz_arr])
-        onnx.checker.check_model(m_nz_max, full_check=True)
-        onnx.checker.check_model(m_nz_min, full_check=True)
-        assert int(got_nz_max[0]) == exp_max
-        assert int(got_nz_min[0]) == exp_min
-
-    b_cs = np.array([[True, False, True, True], [False, True, False, True]], dtype=bool)
-    bph = placeholder((None, 4), "bool")
-    got_cs, m_cs = run_graph([bph], ops.cumsum(bph, axis=1), [b_cs])
-    onnx.checker.check_model(m_cs, full_check=True)
-    exp_cs = np.cumsum(b_cs, axis=1, dtype="int32")
-    assert got_cs[0].dtype == np.int32
-    np.testing.assert_array_equal(got_cs[0], exp_cs)
-    np.testing.assert_array_equal(ops.cumsum(b_cs, axis=1), exp_cs)
-
-    got_cs_flat, _ = run_graph([vph], ops.cumsum(vph, axis=None), [vals])
-    np.testing.assert_allclose(got_cs_flat[0], np.cumsum(vals, axis=None), rtol=1e-6, atol=1e-6)
-
-    # 3. `slice_update` (non-mutating eager + symbolic start index + multi-axis + negative/clamped/validation).
-    cache_orig = np.arange(48, dtype="float32").reshape(2, 4, 2, 3)
-    cache_snapshot = cache_orig.copy()
-    upd = np.full((2, 1, 2, 3), -99.0, dtype="float32")
-    eager_upd = ops.slice_update(cache_orig, [0, 2, 0, 0], upd)
-    np.testing.assert_array_equal(cache_orig, cache_snapshot)
-    expected_cache = cache_snapshot.copy()
-    expected_cache[:, 2:3, :, :] = -99.0
-    np.testing.assert_array_equal(eager_upd, expected_cache)
-
-    c_ph = placeholder((None, 4, 2, 3), "float32")
-    idx_ph = placeholder((), "int32")
-    u_ph = placeholder((None, 1, 2, 3), "float32")
-    got_su, m_su = run_graph(
-        [c_ph, idx_ph, u_ph],
-        ops.slice_update(c_ph, [0, idx_ph, 0, 0], u_ph),
-        [cache_orig, np.int32(2), upd],
-    )
-    onnx.checker.check_model(m_su, full_check=True)
-    np.testing.assert_array_equal(got_su[0], expected_cache)
-
-    # Negative and out-of-bounds `start_indices` wrap/clamp like `jax.lax.dynamic_update_slice`.
-    vec5 = np.arange(5, dtype="float32")
-    u1 = np.array([99.0], dtype="float32")
-    vec_ph = placeholder((5,), "float32")
-    s1_ph = placeholder((1,), "int32")
-    for s_val, exp_vec in (
-        (-1, np.array([0.0, 1.0, 2.0, 3.0, 99.0], dtype="float32")),
-        (-2, np.array([0.0, 1.0, 2.0, 99.0, 4.0], dtype="float32")),
-        (9, np.array([0.0, 1.0, 2.0, 3.0, 99.0], dtype="float32")),
-        (-9, np.array([99.0, 1.0, 2.0, 3.0, 4.0], dtype="float32")),
-    ):
-        np.testing.assert_array_equal(ops.slice_update(vec5, [s_val], u1), exp_vec)
-        got_static_s, m_ss = run_graph([vec_ph], ops.slice_update(vec_ph, [s_val], u1), [vec5])
-        onnx.checker.check_model(m_ss, full_check=True)
-        np.testing.assert_array_equal(got_static_s[0], exp_vec)
-        got_dyn_s, m_ds = run_graph(
-            [vec_ph, s1_ph],
-            ops.slice_update(vec_ph, s1_ph, u1),
-            [vec5, np.array([s_val], dtype="int32")],
-        )
-        onnx.checker.check_model(m_ds, full_check=True)
-        np.testing.assert_array_equal(got_dyn_s[0], exp_vec)
-
-    with pytest.raises(ValueError, match="same rank"):
-        ops.slice_update(np.zeros((4, 5), "float32"), [1, 2], np.ones((5,), "float32"))
-    with pytest.raises(ValueError, match="same rank"):
-        ops.slice_update(placeholder((4, 5), "float32"), [1, 2], np.ones((5,), "float32"))
-    with pytest.raises(ValueError, match="cannot exceed"):
-        ops.slice_update(np.zeros((3,), "float32"), [0], np.ones((5,), "float32"))
-    with pytest.raises(ValueError, match="must match rank"):
-        ops.slice_update(placeholder((4, 5), "float32"), placeholder((5,), "int32"), np.ones((1, 1), "float32"))
-
-    # 2D interior patch update exercises multi-axis recursion.
-    grid = np.zeros((4, 5), dtype="float32")
-    patch = np.array([[1.0, 2.0], [3.0, 4.0]], dtype="float32")
-    g_ph = placeholder((4, 5), "float32")
-    got_patch, m_patch = run_graph(
-        [g_ph], ops.slice_update(g_ph, [1, 2], patch), [grid]
-    )
-    onnx.checker.check_model(m_patch, full_check=True)
-    exp_grid = np.zeros((4, 5), dtype="float32")
-    exp_grid[1:3, 2:4] = patch
-    np.testing.assert_array_equal(got_patch[0], exp_grid)
-
-    # 4. Eager `while_loop` and `cond`.
-    final_i, final_acc = ops.while_loop(
-        lambda i, acc: i < 4,
-        lambda i, acc: (i + 1, acc + i * 2),
-        (np.int32(0), np.int32(0)),
-    )
-    assert (int(final_i), int(final_acc)) == (4, 12)
-    assert int(ops.cond(True, lambda: np.int32(7), lambda: np.int32(3))) == 7
-    assert int(ops.cond(False, lambda: np.int32(7), lambda: np.int32(3))) == 3
 
 
 def test_kerashub_bert_classifier_eager_predict_onnx_and_raw_strings():

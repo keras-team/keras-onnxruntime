@@ -7,21 +7,34 @@ An ONNX Runtime pluggable inference backend for **Keras 3** and **KerasHub**.
 ## Highlights
 
 - **Dual-Mode Execution:**
-  - **Eager mode** (`model(x)` / `keras.ops.*`): executes immediately in NumPy/SciPy for interactive debugging, weight initialization, evaluation metrics, and dynamic control flow (`while_loop` KV-cached autoregressive `.generate()`).
-  - **Compiled ONNX mode** (`model.predict(x)` / `model.evaluate(x, y)`): traces `model.call` once on symbolic `ONNXKerasTensor` placeholders into a validated **ONNX opset 18** (`IR v9`) `ModelProto` and executes it via `onnxruntime.InferenceSession`, caching the compiled session across batch sizes and automatically retracing if input ranks, non-batch dimensions, dtypes, layer topology, or weights change.
-- **Unlimited Model Size (`> 2 GB` Zero-Copy Weights):** Weight tensors (`>= 1 KB`) are bound directly from memory via `onnxruntime.SessionOptions.add_external_initializers` and `OrtValue.ortvalue_from_numpy`, completely bypassing Protocol Buffers' 2 GB serialization ceiling with **zero temporary files on disk** and **zero per-model hooks in KerasHub**.
+  - **Eager mode** (`model(x)` / `keras.ops.*`): executes immediately in NumPy/SciPy for interactive debugging, weight initialization, evaluation metrics, and eager control flow.
+  - **Compiled ONNX mode** (`model.predict(x)` / `model.evaluate(x, y)` / `keras_onnxruntime.make_generate_function`): traces `model.call` or autoregressive `generate_step` loops (`Loop` / `If` subgraphs) on symbolic `ONNXKerasTensor` placeholders into a validated **ONNX opset 18** (`IR v9`) `ModelProto` and executes via `onnxruntime.InferenceSession` across `float32`, `float16`, and `bfloat16`.
+- **Hardware Execution Providers (GPU & CPU):** Automatically uses `CUDAExecutionProvider` or `DmlExecutionProvider` when `onnxruntime-gpu` or `onnxruntime-directml` is installed (falling back to `CPUExecutionProvider`), with explicit `KERAS_ORT_PROVIDERS` overrides and `with keras.device("cpu"):` / `with keras.device("gpu:0"):` scoping (including opt-in `CoreMLExecutionProvider` on Apple Silicon).
+- **Unlimited Model Size (`> 2 GB` Zero-Copy Weights):** Weight tensors (`>= 1 KB`) are bound directly from memory via `onnxruntime.SessionOptions.add_external_initializers` and `OrtValue`, completely bypassing Protocol Buffers' 2 GB serialization ceiling with **zero temporary files on disk** and **zero per-model hooks in KerasHub**.
 - **Lightweight & Framework-Free:** Requires only `keras`, `numpy`, `scipy`, `onnx`, and `onnxruntime`.
 - **Numerical Parity with JAX:** Matches `KERAS_BACKEND=jax` within float32 round-off (`4.5e-7` to `5.3e-5` max absolute difference from 4M-parameter BERT-Tiny up to 2.5B-parameter `gemma_2b_en`) and produces bit-identical greedy token sequences in `GemmaCausalLM.generate()`.
 
 ## Installation
 
 ```bash
+# CPU (default)
 pip install -e .
+
+# NVIDIA CUDA GPU (bundles CUDA & cuDNN runtime wheels)
+pip install -e ".[gpu]"
 
 # Optional: TensorFlow-free KerasHub & test dependencies
 pip install -e ".[dev,kerashub]"
 pip install --no-deps git+https://github.com/keras-team/keras-hub.git
 ```
+
+## Execution Providers & Device Scoping
+
+`keras_onnxruntime.get_execution_providers()` returns the active provider list:
+
+1. **`with keras.device("..."):`** Scopes sessions to `"cpu"`, `"gpu:0"` (`CUDAExecutionProvider` -> `DmlExecutionProvider` -> `CoreMLExecutionProvider` -> `CPUExecutionProvider`), `"cuda:0"`, `"coreml"`, or `"dml:0"`, automatically rebuilding cached sessions when the active provider changes.
+2. **`KERAS_ORT_PROVIDERS`:** Comma-separated provider list validated against `onnxruntime.get_available_providers()` (for example, `KERAS_ORT_PROVIDERS=CUDAExecutionProvider,CPUExecutionProvider` or `KERAS_ORT_PROVIDERS=CoreMLExecutionProvider`).
+3. **Default Auto-Discovery & IEEE `float32` Precision:** Enables `CUDAExecutionProvider` or `DmlExecutionProvider` when installed, with `CPUExecutionProvider` fallback. On NVIDIA Ampere+ GPUs, `CUDAExecutionProvider` defaults to IEEE `float32` (`use_tf32=0`, matching PyTorch 2.x); set `KERAS_ORT_ALLOW_TF32=1` to opt into TF32 TensorCore accumulation.
 
 ## Quickstart
 
@@ -34,7 +47,10 @@ os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
 os.environ["KERAS_BACKEND"] = "onnxruntime"
 
 import keras
+import keras_onnxruntime
 import numpy as np
+
+print("Active providers:", keras_onnxruntime.get_execution_providers())
 
 inputs = keras.Input(shape=(32, 32, 3))
 x = keras.layers.Conv2D(16, 3, padding="same", activation="silu")(inputs)
@@ -45,6 +61,9 @@ model = keras.Model(inputs, outputs)
 
 batch = np.random.randn(4, 32, 32, 3).astype("float32")
 probs = model.predict(batch)  # Compiled & cached ONNX Runtime InferenceSession
+
+with keras.device("cpu"):
+    probs_cpu = model.predict(batch)  # Pinned to CPUExecutionProvider
 ```
 
 ### KerasHub Pretrained Models (`BertTextClassifier` & `GemmaCausalLM`, Including Multi-GB Checkpoints)
@@ -100,10 +119,10 @@ python benchmarks/verify_kerashub_parity.py --include-gemma-2b
 
 ## Architecture & Operator Coverage
 
-- **`keras_onnxruntime/src/compiler/`**: Symbolic `ONNXKerasTensor` graph recorder, ONNX opset 18 dtype/schema guardrails, topological builder (`IR v9`), and zero-copy external-initializer `onnxruntime.InferenceSession` compiler.
-- **`keras_onnxruntime/src/numpy.py`**: Elementwise arithmetic & trig, Keras dtype promotion, comparisons & logical ops, `where`, `divide_no_nan`, reductions (`sum`, `prod`, `mean`, `var`, `std`, `max`, `min`, `any`, `all`, `argmax`, `argmin`, `cumsum`), rounding & predicates (`floor`, `ceil`, `round`, `isnan`, `isinf`, `isfinite`), tensor manipulation (`reshape`, `transpose`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `split`, `tile`, `repeat`, `pad`, `flip`, `take`, `broadcast_to`, `tril`, `triu`, `eye`, `identity`, `diag`), and contractions (`matmul`, `dot`, `tensordot`, `einsum`).
+- **`keras_onnxruntime/src/compiler/` & `compile_generate.py`**: Symbolic `ONNXKerasTensor` graph recorder (`Loop` / `If` subgraphs, `bfloat16` / `float16` auto-fallback, fancy & boolean indexing), ONNX opset 18 dtype/schema guardrails, topological builder (`IR v9`), execution-provider discovery & `keras.device(...)` scoping (`providers.py`), zero-copy external-initializer `onnxruntime.InferenceSession` compiler, and `make_generate_function`.
+- **`keras_onnxruntime/src/numpy.py`**: Elementwise arithmetic & trig, Keras dtype promotion, comparisons & logical ops, `where` (1-arg & 3-arg), `nonzero`, `broadcast_arrays`, `slogdet`, `divide_no_nan`, reductions (`sum`, `prod`, `mean`, `var`, `std`, `max`, `min`, `any`, `all`, `argmax`, `argmin`, `cumsum`, `cumprod`), rounding & predicates (`floor`, `ceil`, `round`, `isnan`, `isinf`, `isfinite`), tensor manipulation (`reshape`, `transpose`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `split`, `tile`, `repeat`, `pad`, `flip`, `take`, `take_along_axis`, `broadcast_to`, `tril`, `triu`, `eye`, `identity`, `diag`), and contractions (`matmul`, `dot`, `tensordot`, `einsum`).
 - **`keras_onnxruntime/src/nn.py`**: 1D/2D/3D `conv`, `depthwise_conv`, `separable_conv`, `conv_transpose`, `max_pool`, `average_pool`, fused & general `layer_normalization`, `rms_normalization`, `batch_normalization`, `moments`, `one_hot`, `dot_product_attention` (MHA, GQA, MQA, causal, masked), `softmax`, `log_softmax`, `gelu`, `silu`/`swish`, `relu`, `relu6`, `elu`, `selu`, `leaky_relu`, `softplus`, `log_sigmoid`, `hard_sigmoid`, `hard_silu`/`hard_swish`, and `squareplus`.
-- **`keras_onnxruntime/src/math.py`, `linalg.py`, `image.py`, `rnn.py`, `random.py` & `core.py`**: `erf`, `rsqrt`, `logsumexp`, `top_k`, linear algebra (`qr`, `svd`, `cholesky`, `inv`, `solve`, `solve_triangular`, `lu_factor`, `norm`, `matrix_power`, `pinv`), image ops (`rgb_to_grayscale`, `resize`), recurrent loops (`rnn` for `SimpleRNN`, `LSTM`, `GRU`, `Bidirectional`), random ops (`normal`, `truncated_normal`, `uniform`, `randint`, `dropout`), `slice`, `slice_update`, `while_loop`, `cond`, and `Trainer` (`EpochIterator`, `evaluate`, `test_on_batch`, and cached ONNX Runtime `predict`).
+- **`keras_onnxruntime/src/math.py`, `linalg.py`, `image.py`, `rnn.py`, `random.py` & `core.py`**: Spectral ops (`fft`, `fft2`, `ifft2`, `rfft`, `irfft`, `stft`, `istft`), special & segment ops (`erf`, `erfinv`, `lgamma`, `digamma`, `igamma`, `igammac`, `bessel_i0e`, `bessel_i1e`, `rsqrt`, `logsumexp`, `top_k`, `in_top_k`, `extract_sequences`, `segment_sum`, `segment_max`), linear algebra (`qr`, `svd`, `cholesky`, `inv`, `solve`, `solve_triangular`, `lu_factor`, `norm`, `matrix_power`, `pinv`, `slogdet`), full `ops.image` (`resize` with bilinear/nearest/bicubic/lanczos3/lanczos5/area & antialiasing, `affine_transform`, `perspective_transform`, `map_coordinates`, `gaussian_blur`, `elastic_transform`, `crop_images`, `pad_images`, `rgb_to_grayscale`, `rgb_to_hsv`, `hsv_to_rgb`), recurrent loops (`rnn`), symbolic & eager `random.*`, `slice`, `slice_update`, `scatter`, `scatter_update`, `while_loop`, `fori_loop`, `cond`, `switch`, and `Trainer`.
 
 ## Running Tests
 

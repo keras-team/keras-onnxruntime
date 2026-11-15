@@ -1,6 +1,7 @@
 """Compiled generation entry point for KerasHub generative models."""
 
 import inspect
+import threading
 
 import numpy as np
 from keras.src import tree
@@ -9,6 +10,8 @@ from keras.src.backend.common.stateless_scope import StatelessScope
 
 from .compiler import build_session
 from .compiler import placeholder
+from .compiler import provider_cache_key
+from .compiler import resolve_providers
 from .compiler import run_session
 from .core import convert_to_tensor
 from .core import is_tensor
@@ -146,11 +149,12 @@ def make_generate_function(model, generate_step, static_argnames=()):
         ),
         None,
     )
+    cache_lock = threading.Lock()
     session_cache = {}
     last_model_state_key = None
     prefer_static_batch = False
 
-    def _prepare_call(args, kwargs, dynamic_batch):
+    def _prepare_call(args, kwargs, dynamic_batch, resolved_providers):
         bound = sig.bind(*args, **kwargs)
         bound.apply_defaults()
 
@@ -250,6 +254,7 @@ def make_generate_function(model, generate_step, static_argnames=()):
             tuple(static_entries),
             tuple(dyn_specs),
             state_key,
+            provider_cache_key(resolved_providers),
         )
         return (
             cache_key,
@@ -260,7 +265,13 @@ def make_generate_function(model, generate_step, static_argnames=()):
             _materialize_for_trace,
         )
 
-    def _trace_and_compile(placeholders, bound_template, marked_arguments, materialize_fn):
+    def _trace_and_compile(
+        placeholders,
+        bound_template,
+        marked_arguments,
+        materialize_fn,
+        resolved_providers,
+    ):
         traced_bound = bound_template.signature.bind_partial()
         for name, entry in marked_arguments.items():
             traced_bound.arguments[name] = materialize_fn(entry)
@@ -271,15 +282,39 @@ def make_generate_function(model, generate_step, static_argnames=()):
         session, input_names = build_session(
             placeholders,
             [out for out in flat_outputs if out is not None],
+            providers=resolved_providers,
         )
         output_skeleton = tree.map_structure(lambda _: None, outputs)
         return session, input_names, output_skeleton, output_present
 
+    def _lookup_cached(cache_key, state_key):
+        nonlocal last_model_state_key
+        with cache_lock:
+            if (
+                last_model_state_key is not None
+                and state_key != last_model_state_key
+            ):
+                session_cache.clear()
+            last_model_state_key = state_key
+            return session_cache.get(cache_key)
+
+    def _store_cached(cache_key, state_key, cached):
+        nonlocal last_model_state_key
+        with cache_lock:
+            if (
+                last_model_state_key is not None
+                and state_key != last_model_state_key
+            ):
+                session_cache.clear()
+            last_model_state_key = state_key
+            session_cache[cache_key] = cached
+
     def compiled_generate(*args, **kwargs):
-        nonlocal last_model_state_key, prefer_static_batch
+        nonlocal prefer_static_batch
         if getattr(model, "run_eagerly", False):
             return generate_step(*args, **kwargs)
 
+        resolved_providers = resolve_providers()
         dynamic_batch = not prefer_static_batch
         (
             cache_key,
@@ -288,13 +323,14 @@ def make_generate_function(model, generate_step, static_argnames=()):
             placeholders,
             marked_arguments,
             materialize_fn,
-        ) = _prepare_call(args, kwargs, dynamic_batch=dynamic_batch)
+        ) = _prepare_call(
+            args,
+            kwargs,
+            dynamic_batch=dynamic_batch,
+            resolved_providers=resolved_providers,
+        )
 
-        if last_model_state_key is not None and state_key != last_model_state_key:
-            session_cache.clear()
-        last_model_state_key = state_key
-
-        cached = session_cache.get(cache_key)
+        cached = _lookup_cached(cache_key, state_key)
         if cached is None:
             bound_template = sig.bind(*args, **kwargs)
             bound_template.apply_defaults()
@@ -302,7 +338,11 @@ def make_generate_function(model, generate_step, static_argnames=()):
             pre_assign = assignment_count()
             try:
                 cached = _trace_and_compile(
-                    placeholders, bound_template, marked_arguments, materialize_fn
+                    placeholders,
+                    bound_template,
+                    marked_arguments,
+                    materialize_fn,
+                    resolved_providers,
                 )
             except (ValueError, TypeError, NotImplementedError):
                 if not dynamic_batch:
@@ -316,9 +356,13 @@ def make_generate_function(model, generate_step, static_argnames=()):
                     placeholders,
                     marked_arguments,
                     materialize_fn,
-                ) = _prepare_call(args, kwargs, dynamic_batch=False)
-                last_model_state_key = state_key
-                cached = session_cache.get(cache_key)
+                ) = _prepare_call(
+                    args,
+                    kwargs,
+                    dynamic_batch=False,
+                    resolved_providers=resolved_providers,
+                )
+                cached = _lookup_cached(cache_key, state_key)
                 if cached is None:
                     pre_assign = assignment_count()
                     cached = _trace_and_compile(
@@ -326,6 +370,7 @@ def make_generate_function(model, generate_step, static_argnames=()):
                         bound_template,
                         marked_arguments,
                         materialize_fn,
+                        resolved_providers,
                     )
             post_state_key = (_model_weights_key(model), _sampler_key(model))
             if post_state_key != state_key or assignment_count() != pre_assign:
@@ -337,16 +382,19 @@ def make_generate_function(model, generate_step, static_argnames=()):
                     marked_arguments,
                     materialize_fn,
                 ) = _prepare_call(
-                    args, kwargs, dynamic_batch=active_dyn_batch
+                    args,
+                    kwargs,
+                    dynamic_batch=active_dyn_batch,
+                    resolved_providers=resolved_providers,
                 )
-                last_model_state_key = state_key
                 cached = _trace_and_compile(
                     placeholders,
                     bound_template,
                     marked_arguments,
                     materialize_fn,
+                    resolved_providers,
                 )
-            session_cache[cache_key] = cached
+            _store_cached(cache_key, state_key, cached)
 
         session, input_names, output_skeleton, output_present = cached
         results = iter(run_session(session, input_names, arrays))

@@ -20,6 +20,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+gpu = [
+    "onnxruntime-gpu[cuda,cudnn]",
+]
 dev = [
     "pre-commit",
     "pytest",

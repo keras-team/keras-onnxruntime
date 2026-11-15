@@ -6,6 +6,7 @@ from keras import tree
 
 from keras_onnxruntime.src.compiler import build_model
 from keras_onnxruntime.src.compiler import placeholder
+from keras_onnxruntime.src.compiler import resolve_providers
 from keras_onnxruntime.src.compiler import run_session
 
 
@@ -17,7 +18,9 @@ def run_graph(inputs, outputs, arrays):
         `onnx.ModelProto` that produced them.
     """
     model, input_names = build_model(inputs, tree.flatten(outputs))
-    session = ort.InferenceSession(model.SerializeToString())
+    session = ort.InferenceSession(
+        model.SerializeToString(), providers=resolve_providers()
+    )
     return run_session(session, input_names, [np.asarray(a) for a in arrays]), model
 
 
