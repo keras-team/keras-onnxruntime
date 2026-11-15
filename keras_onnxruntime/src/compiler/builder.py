@@ -1,7 +1,10 @@
 """Turns traced `ONNXKerasTensor` outputs into an ONNX Runtime session."""
 
+import numpy as np
 import onnxruntime as ort
 from keras.src.backend.common import standardize_dtype
+from onnx import StringStringEntryProto
+from onnx import TensorProto
 from onnx import helper
 from onnx import numpy_helper
 
@@ -11,6 +14,10 @@ from .tensor import to_onnx_dtype
 
 OPSET_VERSION = 18
 IR_VERSION = 9
+# Constants below 1 KB (shapes, axes, slice bounds, pads, scalars) stay inline
+# so ONNX shape inference and constant folding can read them statically; larger
+# weight tensors are bound zero-copy in memory via SessionOptions.
+_EXTERNALIZE_MIN_BYTES = 1024
 
 
 def _sorted_nodes(outputs):
@@ -47,20 +54,28 @@ def _constant_output(x):
     return constant(x, None)
 
 
-def build_model(inputs, outputs):
-    """Builds an `onnx.ModelProto` computing `outputs` from `inputs`.
+def _external_tensor_proto(array, name):
+    """Builds a metadata-only `TensorProto` backed by an in-memory buffer."""
+    tensor = TensorProto(
+        name=name,
+        data_type=to_onnx_dtype(array.dtype),
+        dims=list(array.shape),
+        data_location=TensorProto.EXTERNAL,
+    )
+    tensor.external_data.append(
+        StringStringEntryProto(
+            key="location", value="in_memory_external_weights"
+        )
+    )
+    return tensor
 
-    Args:
-        inputs: Flat list of placeholder `ONNXKerasTensor`s.
-        outputs: Flat list of traced tensors. NumPy values are allowed and
-            become constant outputs.
 
-    Returns:
-        A `(model, input_names)` tuple. `input_names[i]` is the feed name for
-        `inputs[i]`.
-    """
+def _build_model(inputs, outputs, externalize_min_bytes=None):
+    """Builds an `onnx.ModelProto` and optional external weight bindings."""
     names = {}
     initializers = []
+    ext_names = []
+    ext_arrays = []
 
     def name_of(x):
         key = id(x)
@@ -71,9 +86,18 @@ def build_model(inputs, outputs):
                 "The traced graph depends on a symbolic tensor that is not "
                 f"one of the model inputs: {x}."
             )
-        names[key] = f"const_{len(initializers)}"
-        initializers.append(numpy_helper.from_array(x, name=names[key]))
-        return names[key]
+        const_name = f"const_{len(initializers)}"
+        names[key] = const_name
+        if (
+            externalize_min_bytes is not None
+            and x.nbytes >= externalize_min_bytes
+        ):
+            initializers.append(_external_tensor_proto(x, const_name))
+            ext_names.append(const_name)
+            ext_arrays.append(x if x.flags.c_contiguous else np.ascontiguousarray(x))
+        else:
+            initializers.append(numpy_helper.from_array(x, name=const_name))
+        return const_name
 
     input_names = []
     graph_inputs = []
@@ -89,7 +113,8 @@ def build_model(inputs, outputs):
     outputs = [x if is_symbolic(x) else _constant_output(x) for x in outputs]
 
     onnx_nodes = []
-    for i, node in enumerate(_sorted_nodes([x for x in outputs if is_symbolic(x)])):
+    sorted_nodes = _sorted_nodes([x for x in outputs if is_symbolic(x)])
+    for i, node in enumerate(sorted_nodes):
         input_names_of_node = [
             "" if x is None else name_of(x) for x in node.inputs
         ]
@@ -127,7 +152,11 @@ def build_model(inputs, outputs):
         )
 
     graph = helper.make_graph(
-        onnx_nodes, "keras_onnx_model", graph_inputs, graph_outputs, initializers
+        onnx_nodes,
+        "keras_onnx_model",
+        graph_inputs,
+        graph_outputs,
+        initializers,
     )
     model = helper.make_model(
         graph,
@@ -135,14 +164,48 @@ def build_model(inputs, outputs):
         opset_imports=[helper.make_opsetid("", OPSET_VERSION)],
     )
     model.ir_version = IR_VERSION
+    return model, input_names, ext_names, ext_arrays
+
+
+def build_model(inputs, outputs):
+    """Builds an `onnx.ModelProto` computing `outputs` from `inputs`.
+
+    Args:
+        inputs: Flat list of placeholder `ONNXKerasTensor`s.
+        outputs: Flat list of traced tensors. NumPy values are allowed and
+            become constant outputs.
+
+    Returns:
+        A `(model, input_names)` tuple. `input_names[i]` is the feed name for
+        `inputs[i]`.
+    """
+    model, input_names, _, _ = _build_model(inputs, outputs)
     return model, input_names
 
 
 def build_session(inputs, outputs):
     """Builds an `onnxruntime.InferenceSession` for the traced graph.
 
+    Weight tensors of at least 1 KB are bound zero-copy in memory through
+    `SessionOptions.add_external_initializers`, bypassing Protocol Buffers'
+    2 GB serialization limit without writing temporary files to disk.
+
     Returns:
         A `(session, input_names)` tuple.
     """
-    model, input_names = build_model(inputs, outputs)
-    return ort.InferenceSession(model.SerializeToString()), input_names
+    model, input_names, ext_names, ext_arrays = _build_model(
+        inputs, outputs, externalize_min_bytes=_EXTERNALIZE_MIN_BYTES
+    )
+    sess_options = ort.SessionOptions()
+    ext_ort_values = [
+        ort.OrtValue.ortvalue_from_numpy(arr) for arr in ext_arrays
+    ]
+    if ext_names:
+        sess_options.add_external_initializers(ext_names, ext_ort_values)
+    session = ort.InferenceSession(
+        model.SerializeToString(), sess_options=sess_options
+    )
+    # Keep backing NumPy arrays and OrtValue handles alive for the session's
+    # lifetime since `ortvalue_from_numpy` shares the raw memory buffer.
+    session._external_buffers = (ext_arrays, ext_ort_values)
+    return session, input_names

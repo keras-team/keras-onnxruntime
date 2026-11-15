@@ -1,3 +1,5 @@
+from .. import image
+from .. import linalg
 from .. import math
 from .. import nn
 from .. import numpy
@@ -5,28 +7,20 @@ from ..core import cast
 from ..core import cond
 from ..core import convert_to_numpy
 from ..core import convert_to_tensor
+from ..core import custom_gradient
+from ..core import fori_loop
 from ..core import is_tensor
-from ..core import make_unimplemented_getattr
 from ..core import random_seed_dtype
+from ..core import remat
+from ..core import scatter
+from ..core import scatter_update
 from ..core import shape
 from ..core import slice
 from ..core import slice_update
+from ..core import unstack
 from ..core import while_loop
 from . import core
-
-
-class _UnimplementedModule:
-    """Stands in for an op module that has no ops yet."""
-
-    def __init__(self, name):
-        self._missing = make_unimplemented_getattr(name)
-
-    def __getattr__(self, name):
-        return self._missing(name)
-
-
-image = _UnimplementedModule("image")
-linalg = _UnimplementedModule("linalg")
+from .core import stop_gradient
 
 __all__ = [
     "math",
@@ -38,11 +32,18 @@ __all__ = [
     "random_seed_dtype",
     "convert_to_tensor",
     "convert_to_numpy",
+    "custom_gradient",
+    "fori_loop",
     "is_tensor",
+    "remat",
+    "scatter",
+    "scatter_update",
     "shape",
     "cast",
+    "cond",
     "slice",
     "slice_update",
+    "stop_gradient",
+    "unstack",
     "while_loop",
-    "cond",
 ]

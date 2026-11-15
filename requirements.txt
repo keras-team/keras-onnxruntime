@@ -1,0 +1,13 @@
+# ONNX Runtime backend
+numpy
+onnx
+onnxruntime
+scipy
+
+# Testing
+pytest
+pytest-xdist
+
+# Linting
+pre-commit
+ruff

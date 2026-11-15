@@ -22,5 +22,7 @@ wheels/
 .installed.cfg
 *.egg
 .pytest_cache/
+.ruff_cache/
+.agent/
 .coverage
 htmlcov/
