@@ -1,0 +1,66 @@
+name: Keras Tests
+
+on:
+  workflow_call:
+    inputs:
+      timeout:
+        description: "Per-job timeout in minutes"
+        type: number
+        default: 120
+
+permissions:
+  contents: read
+
+jobs:
+  run_cpu_tests:
+    name: Run keras tests
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout }}
+
+    env:
+      KERAS_ALLOW_UNOFFICIAL_BACKEND: "1"
+      KERAS_HOME: ../keras-onnxruntime/.github/workflows/config
+
+    steps:
+      - name: Checkout keras-onnxruntime ${{ github.ref }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: keras-onnxruntime
+          persist-credentials: false
+
+      - name: Checkout keras
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: keras-team/keras
+          ref: master
+          path: keras
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: |
+            keras/requirements*.txt
+            keras-onnxruntime/requirements.txt
+            keras-onnxruntime/pyproject.toml
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools
+          pip install -r keras/requirements.txt
+          pip install -r keras-onnxruntime/requirements.txt
+          pip uninstall -y keras || true
+
+      - name: Install keras-onnxruntime
+        working-directory: ./keras-onnxruntime
+        run: pip install --no-deps -e .
+
+      - name: Verify installation
+        working-directory: ./keras
+        run: python -c "import keras; assert keras.backend.backend() == 'onnxruntime'; import keras_onnxruntime; print(keras_onnxruntime.__version__)"
+
+      - name: Run Tests
+        working-directory: ./keras
+        run: pytest keras -n auto --dist loadscope --ignore keras/src/applications --ignore keras/src/wrappers

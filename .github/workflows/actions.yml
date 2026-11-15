@@ -1,0 +1,54 @@
+name: Tests
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  release:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  backend_tests:
+    name: Backend tests
+    uses: ./.github/workflows/backend_tests.yml # zizmor: ignore[self-repository]
+
+  keras_tests:
+    name: Keras tests
+    uses: ./.github/workflows/keras_tests.yml # zizmor: ignore[self-repository]
+
+  kerashub_tests:
+    name: KerasHub tests
+    uses: ./.github/workflows/kerashub_tests.yml # zizmor: ignore[self-repository]
+
+  format:
+    name: Check the code format
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout ${{ github.ref }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
+
+      - name: Install ruff
+        run: pip install ruff
+
+      - name: Run ruff check
+        run: ruff check --config pyproject.toml .
