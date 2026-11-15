@@ -2,13 +2,11 @@ name: KerasHub Tests
 
 on:
   workflow_call:
-    outputs:
-      keras-hub-sha:
-        description: Checked-out keras-team/keras-hub master commit SHA.
-        value: ${{ jobs.run_keras_hub_tests.outputs.keras-hub-sha }}
-      failed-tests:
-        description: Failing pytest items from the KerasHub test run.
-        value: ${{ jobs.run_keras_hub_tests.outputs.failed-tests }}
+    inputs:
+      timeout:
+        description: "Per-job timeout in minutes"
+        type: number
+        default: 120
 
 permissions:
   contents: read
@@ -17,10 +15,7 @@ jobs:
   run_keras_hub_tests:
     name: Run keras-hub tests
     runs-on: ubuntu-latest
-    timeout-minutes: 120
-    outputs:
-      keras-hub-sha: ${{ steps.keras_hub.outputs.sha }}
-      failed-tests: ${{ steps.summary.outputs.failed }}
+    timeout-minutes: ${{ inputs.timeout }}
 
     env:
       KERAS_ALLOW_UNOFFICIAL_BACKEND: "1"
@@ -49,19 +44,19 @@ jobs:
           path: keras-hub
           persist-credentials: false
 
-      - name: Record keras-hub commit
-        id: keras_hub
-        run: echo "sha=$(git -C keras-hub rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       - name: Set up Python 3.11
-        uses: ./keras-onnxruntime/.github/actions/setup-python-env
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.11"
-          cache-scope: kerashub
-          cache-hash: ${{ hashFiles('keras-hub/requirements*.txt', 'keras-onnxruntime/requirements.txt', 'keras-onnxruntime/pyproject.toml') }}
+          cache: "pip"
+          cache-dependency-path: |
+            keras-hub/requirements*.txt
+            keras-onnxruntime/requirements.txt
+            keras-onnxruntime/pyproject.toml
 
       - name: Install Python dependencies
         run: |
+          python -m pip install --upgrade pip setuptools
           pip install -r keras-hub/requirements.txt
           pip install -r keras-onnxruntime/requirements.txt
           pip uninstall -y keras keras-hub || true
@@ -70,11 +65,4 @@ jobs:
 
       - name: Run Tests
         working-directory: ./keras-hub
-        run: |
-          set -o pipefail
-          pytest keras_hub -n auto --dist loadscope -p keras_onnxruntime.pytest_kerashub_plugin | tee "$RUNNER_TEMP/pytest.log"
-
-      - name: Collect failed tests
-        id: summary
-        if: always()
-        uses: ./keras-onnxruntime/.github/actions/collect-pytest-failures
+        run: pytest keras_hub -n auto --dist loadscope -p keras_onnxruntime.pytest_kerashub_plugin

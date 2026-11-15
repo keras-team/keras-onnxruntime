@@ -1,92 +1,29 @@
 name: Nightly
 
 on:
-  schedule:
-    - cron: "0 6 * * *"
   workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * *"
 
 permissions:
   contents: read
 
 jobs:
-  tests:
+  backend_tests:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.fork
-    uses: ./.github/workflows/actions.yml # zizmor: ignore[self-repository]
+    name: Backend tests
+    uses: ./.github/workflows/backend_tests.yml # zizmor: ignore[self-repository]
 
-  report:
-    name: Report failure
-    needs: [tests]
-    if: "!cancelled() && (github.event_name == 'workflow_dispatch' || !github.event.repository.fork) && needs.tests.result != 'success'"
-    runs-on: ubuntu-latest
-    permissions:
-      issues: write
+  keras_tests:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.fork
+    name: Keras tests
+    uses: ./.github/workflows/keras_tests.yml # zizmor: ignore[self-repository]
+    with:
+      timeout: 240
 
-    steps:
-      - name: Open or update the tracking issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RESULT: ${{ needs.tests.result }}
-          KERAS_SHA: ${{ needs.tests.outputs.keras-sha }}
-          KERAS_HUB_SHA: ${{ needs.tests.outputs.keras-hub-sha }}
-          KERAS_FAILED_TESTS: ${{ needs.tests.outputs.failed-tests }}
-          KERAS_HUB_FAILED_TESTS: ${{ needs.tests.outputs.keras-hub-failed-tests }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          FAILED_TESTS=$(printf '%s\n%s\n' "$KERAS_FAILED_TESTS" "$KERAS_HUB_FAILED_TESTS" | sed '/^$/d')
-          if [ "$RESULT" = "cancelled" ]; then
-            status="timed out or was cancelled"
-          else
-            status="failed"
-          fi
-          if [ -n "$KERAS_SHA" ]; then
-            keras="https://github.com/keras-team/keras/commit/$KERAS_SHA"
-          else
-            keras="unknown"
-          fi
-          if [ -n "$KERAS_HUB_SHA" ]; then
-            keras_hub="https://github.com/keras-team/keras-hub/commit/$KERAS_HUB_SHA"
-          else
-            keras_hub="unknown"
-          fi
-          {
-            echo "Run: $RUN_URL"
-            echo "Keras commit: $keras"
-            echo "keras-hub commit: $keras_hub"
-            echo
-            if [ -n "$FAILED_TESTS" ]; then
-              echo "Failing tests:"
-              echo '```'
-              echo "$FAILED_TESTS"
-              echo '```'
-            else
-              echo "No test summary: the run failed before the tests ran, or timed out. See the run log."
-            fi
-          } > details.md
-
-          gh label create ci-nightly --color B60205 \
-            --description "Nightly CI is failing" --force
-          issue=$(gh issue list --label ci-nightly --state open \
-            --json number --jq '.[0].number')
-          if [ -n "$issue" ]; then
-            last=$(gh issue view "$issue" --json body,comments --jq \
-              '[.body] + [.comments[] | select(.author.login == "github-actions") | .body] | last')
-            previous=$(printf '%s\n' "$last" | sed -n '/^```$/,/^```$/p' | sed '1d;$d')
-            if [ -n "$FAILED_TESTS" ] && [ "$previous" = "$(printf '%s\n' "$FAILED_TESTS")" ]; then
-              echo "Same failing tests as the last report, not commenting."
-              exit 0
-            fi
-            { echo "The nightly run $status again."; echo; cat details.md; } > comment.md
-            gh issue comment "$issue" --body-file comment.md
-          else
-            {
-              echo "The nightly run against Keras master and keras-hub master $status."
-              echo
-              cat details.md
-              echo
-              echo "Reference this issue with \`Fixes #<number>\` in the PR that fixes it."
-            } > issue.md
-            gh issue create --label ci-nightly \
-              --title "Nightly CI is failing" \
-              --body-file issue.md
-          fi
+  kerashub_tests:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.fork
+    name: KerasHub tests
+    uses: ./.github/workflows/kerashub_tests.yml # zizmor: ignore[self-repository]
+    with:
+      timeout: 240

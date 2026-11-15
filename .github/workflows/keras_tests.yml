@@ -2,13 +2,11 @@ name: Keras Tests
 
 on:
   workflow_call:
-    outputs:
-      keras-sha:
-        description: Checked-out keras-team/keras master commit SHA.
-        value: ${{ jobs.run_cpu_tests.outputs.keras-sha }}
-      failed-tests:
-        description: Failing pytest items from the Keras Core test run.
-        value: ${{ jobs.run_cpu_tests.outputs.failed-tests }}
+    inputs:
+      timeout:
+        description: "Per-job timeout in minutes"
+        type: number
+        default: 120
 
 permissions:
   contents: read
@@ -17,10 +15,7 @@ jobs:
   run_cpu_tests:
     name: Run keras tests
     runs-on: ubuntu-latest
-    timeout-minutes: 120
-    outputs:
-      keras-sha: ${{ steps.keras.outputs.sha }}
-      failed-tests: ${{ steps.summary.outputs.failed }}
+    timeout-minutes: ${{ inputs.timeout }}
 
     env:
       KERAS_ALLOW_UNOFFICIAL_BACKEND: "1"
@@ -41,19 +36,19 @@ jobs:
           path: keras
           persist-credentials: false
 
-      - name: Record keras commit
-        id: keras
-        run: echo "sha=$(git -C keras rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       - name: Set up Python 3.11
-        uses: ./keras-onnxruntime/.github/actions/setup-python-env
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.11"
-          cache-scope: keras
-          cache-hash: ${{ hashFiles('keras/requirements*.txt', 'keras-onnxruntime/requirements.txt', 'keras-onnxruntime/pyproject.toml') }}
+          cache: "pip"
+          cache-dependency-path: |
+            keras/requirements*.txt
+            keras-onnxruntime/requirements.txt
+            keras-onnxruntime/pyproject.toml
 
       - name: Install Python dependencies
         run: |
+          python -m pip install --upgrade pip setuptools
           pip install -r keras/requirements.txt
           pip install -r keras-onnxruntime/requirements.txt
           pip uninstall -y keras || true
@@ -68,11 +63,4 @@ jobs:
 
       - name: Run Tests
         working-directory: ./keras
-        run: |
-          set -o pipefail
-          pytest keras -n auto --dist loadscope --ignore keras/src/applications --ignore keras/src/wrappers | tee "$RUNNER_TEMP/pytest.log"
-
-      - name: Collect failed tests
-        id: summary
-        if: always()
-        uses: ./keras-onnxruntime/.github/actions/collect-pytest-failures
+        run: pytest keras -n auto --dist loadscope --ignore keras/src/applications --ignore keras/src/wrappers
