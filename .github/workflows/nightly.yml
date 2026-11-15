@@ -10,12 +10,13 @@ permissions:
 
 jobs:
   tests:
-    uses: ./.github/workflows/tests.yml
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.fork
+    uses: ./.github/workflows/actions.yml # zizmor: ignore[self-repository]
 
   report:
     name: Report failure
     needs: [tests]
-    if: "!cancelled() && needs.tests.result != 'success'"
+    if: "!cancelled() && (github.event_name == 'workflow_dispatch' || !github.event.repository.fork) && needs.tests.result != 'success'"
     runs-on: ubuntu-latest
     permissions:
       issues: write

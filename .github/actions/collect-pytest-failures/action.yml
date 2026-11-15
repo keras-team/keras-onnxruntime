@@ -1,0 +1,23 @@
+name: Collect failed pytest items
+description: Extracts FAILED and ERROR test lines from $RUNNER_TEMP/pytest.log for nightly reporting.
+
+outputs:
+  failed:
+    description: Newline-separated list of failed tests (capped at 30 entries).
+    value: ${{ steps.extract.outputs.failed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Parse pytest log
+      id: extract
+      shell: bash
+      run: |
+        failed=$(grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/pytest.log" 2>/dev/null | sed -E 's/ - .*$//' || true)
+        count=$(printf '%s' "$failed" | grep -c . || true)
+        {
+          echo "failed<<EOF_FAILED"
+          printf '%s\n' "$failed" | head -n 30
+          if [ "$count" -gt 30 ]; then echo "... and $((count - 30)) more"; fi
+          echo "EOF_FAILED"
+        } >> "$GITHUB_OUTPUT"

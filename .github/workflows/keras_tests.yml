@@ -1,0 +1,78 @@
+name: Keras Tests
+
+on:
+  workflow_call:
+    outputs:
+      keras-sha:
+        description: Checked-out keras-team/keras master commit SHA.
+        value: ${{ jobs.run_cpu_tests.outputs.keras-sha }}
+      failed-tests:
+        description: Failing pytest items from the Keras Core test run.
+        value: ${{ jobs.run_cpu_tests.outputs.failed-tests }}
+
+permissions:
+  contents: read
+
+jobs:
+  run_cpu_tests:
+    name: Run keras tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      keras-sha: ${{ steps.keras.outputs.sha }}
+      failed-tests: ${{ steps.summary.outputs.failed }}
+
+    env:
+      KERAS_ALLOW_UNOFFICIAL_BACKEND: "1"
+      KERAS_HOME: ../keras-onnxruntime/.github/workflows/config
+
+    steps:
+      - name: Checkout keras-onnxruntime ${{ github.ref }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: keras-onnxruntime
+          persist-credentials: false
+
+      - name: Checkout keras
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: keras-team/keras
+          ref: master
+          path: keras
+          persist-credentials: false
+
+      - name: Record keras commit
+        id: keras
+        run: echo "sha=$(git -C keras rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python 3.11
+        uses: ./keras-onnxruntime/.github/actions/setup-python-env
+        with:
+          python-version: "3.11"
+          cache-scope: keras
+          cache-hash: ${{ hashFiles('keras/requirements*.txt', 'keras-onnxruntime/requirements.txt', 'keras-onnxruntime/pyproject.toml') }}
+
+      - name: Install Python dependencies
+        run: |
+          pip install -r keras/requirements.txt
+          pip install -r keras-onnxruntime/requirements.txt
+          pip uninstall -y keras || true
+
+      - name: Install keras-onnxruntime
+        working-directory: ./keras-onnxruntime
+        run: pip install --no-deps -e .
+
+      - name: Verify installation
+        working-directory: ./keras
+        run: python -c "import keras; assert keras.backend.backend() == 'onnxruntime'; import keras_onnxruntime; print(keras_onnxruntime.__version__)"
+
+      - name: Run Tests
+        working-directory: ./keras
+        run: |
+          set -o pipefail
+          pytest keras -n auto --dist loadscope --ignore keras/src/applications --ignore keras/src/wrappers | tee "$RUNNER_TEMP/pytest.log"
+
+      - name: Collect failed tests
+        id: summary
+        if: always()
+        uses: ./keras-onnxruntime/.github/actions/collect-pytest-failures

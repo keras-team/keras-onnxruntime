@@ -1,0 +1,68 @@
+name: Tests
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  release:
+    types: [created]
+  workflow_call:
+    outputs:
+      keras-sha:
+        description: Checked-out keras-team/keras master commit SHA.
+        value: ${{ jobs.keras_tests.outputs.keras-sha }}
+      failed-tests:
+        description: Failing pytest items from the Keras Core test run.
+        value: ${{ jobs.keras_tests.outputs.failed-tests }}
+      keras-hub-sha:
+        description: Checked-out keras-team/keras-hub master commit SHA.
+        value: ${{ jobs.kerashub_tests.outputs.keras-hub-sha }}
+      keras-hub-failed-tests:
+        description: Failing pytest items from the KerasHub test run.
+        value: ${{ jobs.kerashub_tests.outputs.failed-tests }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  backend_tests:
+    name: Backend tests
+    uses: ./.github/workflows/backend_tests.yml # zizmor: ignore[self-repository]
+
+  keras_tests:
+    name: Keras tests
+    uses: ./.github/workflows/keras_tests.yml # zizmor: ignore[self-repository]
+
+  kerashub_tests:
+    name: KerasHub tests
+    uses: ./.github/workflows/kerashub_tests.yml # zizmor: ignore[self-repository]
+
+  format:
+    name: Check the code format
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout ${{ github.ref }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: ./.github/actions/setup-python-env
+        with:
+          python-version: "3.12"
+          cache-scope: format
+          cache-hash: ${{ hashFiles('pyproject.toml') }}
+
+      - name: Install ruff
+        run: pip install ruff
+
+      - name: Run ruff check
+        run: ruff check --config pyproject.toml .
