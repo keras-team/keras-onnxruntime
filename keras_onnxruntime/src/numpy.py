@@ -90,25 +90,179 @@ def _sum_dtype(dtype):
     return d
 
 
-def _reduce(onnx_op, keras_op, x, axis, keepdims, module="numpy"):
-    spec = tracing.keras_spec(module, keras_op, x, axis=axis, keepdims=keepdims)
+_EMPTY_REDUCE_IDENTITY = {
+    "Sum": 0,
+    "Prod": 1,
+    "Mean": float("nan"),
+    "Logsumexp": float("-inf"),
+}
+
+
+def _canonical_reduce_axes(axis, ndim):
+    if axis is None:
+        return None
+    canon = [canonicalize_axis(a, ndim) for a in _axes(axis)]
+    if len(set(canon)) != len(canon):
+        raise ValueError(f"Duplicate value in `axis`: {axis}.")
+    return canon
+
+
+def _reduce_compute_dtype(keras_op, out_dt):
+    if out_dt in (
+        "bfloat16",
+        "float16",
+        "float32",
+        "float64",
+        "int32",
+        "int64",
+    ):
+        return out_dt
+    if out_dt in ("bool", "int8", "int16"):
+        return "int32"
+    if out_dt in ("uint8", "uint16", "uint32"):
+        return "int64"
+    if out_dt == "uint64" and keras_op == "Prod":
+        return "int64"
+    return out_dt
+
+
+def _empty_reduce_tensor(x_in, reduced_axes, keepdims, spec, identity, out_dt):
+    val = tracing.as_input(tracing.as_input(identity, out_dt), spec.dtype)
+    if len(spec.shape) == 0:
+        return (
+            val
+            if tracing.is_symbolic(val)
+            else tracing.emit("Identity", [val], spec)
+        )
+    reduced_set = set(reduced_axes)
+    x_sh = None
+    out_dims = []
+    for i in range(x_in.ndim):
+        if i in reduced_set:
+            if keepdims:
+                out_dims.append(1)
+        elif x_in.shape[i] is not None:
+            out_dims.append(int(x_in.shape[i]))
+        else:
+            if x_sh is None:
+                x_sh = core.shape(x_in)
+            out_dims.append(x_sh[i])
+    return tracing.emit("Expand", [val, _shape_tensor(out_dims)], spec)
+
+
+def _emit_reduce_with_empty_guard(
+    onnx_op, x_in, axes, keepdims, spec, empty_identity, out_dt
+):
+    if axes == [] or x_in.ndim == 0:
+        # NumPy reduces nothing for `axis=()` or a 0-D scalar input.
+        return x_in
+    norm_axes = list(range(x_in.ndim)) if axes is None else axes
+
+    def _emit_native():
+        inputs = [x_in]
+        if axes is not None:
+            inputs.append(tracing.constant(axes, "int64"))
+        return tracing.emit(onnx_op, inputs, spec, keepdims=int(keepdims))
+
+    # Work around https://github.com/microsoft/onnxruntime/issues/34243:
+    # CUDAExecutionProvider fails in PrepareForReduce (`keepdims || dim != 0`)
+    # when any reduced axis has size 0 and `keepdims=0`, and writes 0 instead
+    # of NaN / -inf for empty ReduceMean / ReduceLogSumExp even with keepdims=1.
+    if empty_identity is not None:
+        if builtins.any(x_in.shape[a] == 0 for a in norm_axes):
+            return _empty_reduce_tensor(
+                x_in, norm_axes, keepdims, spec, empty_identity, out_dt
+            )
+        dyn_axes = [a for a in norm_axes if x_in.shape[a] is None]
+        if dyn_axes:
+            sh = tracing.emit_shape(x_in)
+            if len(dyn_axes) == 1:
+                min_dim = tracing.emit(
+                    "Gather",
+                    [sh, tracing.constant(dyn_axes[0], "int64")],
+                    tracing.ONNXKerasTensor((), "int64"),
+                    axis=0,
+                )
+            else:
+                gathered = tracing.emit(
+                    "Gather",
+                    [sh, tracing.constant(dyn_axes, "int64")],
+                    tracing.ONNXKerasTensor((len(dyn_axes),), "int64"),
+                    axis=0,
+                )
+                min_dim = tracing.emit(
+                    "ReduceMin",
+                    [gathered],
+                    tracing.ONNXKerasTensor((), "int64"),
+                    keepdims=0,
+                )
+            is_empty = equal(min_dim, tracing.constant(0, "int64"))
+            return core.cond(
+                is_empty,
+                lambda: _empty_reduce_tensor(
+                    x_in, norm_axes, keepdims, spec, empty_identity, out_dt
+                ),
+                _emit_native,
+            )
+
+    return _emit_native()
+
+
+def _reduce(
+    onnx_op,
+    keras_op,
+    x,
+    axis,
+    keepdims,
+    module="numpy",
+    dtype=None,
+    empty_identity=None,
+    clamp_initial=False,
+):
+    canon_axes = _canonical_reduce_axes(axis, x.ndim)
+    spec_kwargs = {"axis": canon_axes, "keepdims": keepdims}
+    if keras_op == "Prod":
+        spec_kwargs["dtype"] = dtype
+    spec = tracing.keras_spec(module, keras_op, x, **spec_kwargs)
     if keras_op in ("Mean", "Logsumexp"):
         out_dt = _promote(x, force_float=True, int64_to_floatx=True)
     elif keras_op == "Sum":
         out_dt = _sum_dtype(x.dtype)
+    elif keras_op == "Prod":
+        out_dt = standardize_dtype(spec.dtype)
     else:
         out_dt = standardize_dtype(x.dtype)
-    spec = tracing.ONNXKerasTensor(spec.shape, out_dt)
-    x_in = tracing.as_input(x, out_dt)
-    axes = _axes(axis)
-    if axes == []:
-        # NumPy reduces nothing for an empty axis tuple, ONNX everything.
-        return x_in
-    inputs = [x_in]
-    if axes is not None:
-        axes = [a % x.ndim for a in axes]
-        inputs.append(tracing.constant(axes, "int64"))
-    return tracing.emit(onnx_op, inputs, spec, keepdims=int(keepdims))
+
+    comp_dt = _reduce_compute_dtype(keras_op, out_dt)
+    supported = tracing._SUPPORTED_DTYPES.get(onnx_op)
+    if (
+        supported is not None
+        and comp_dt not in supported
+        and not (comp_dt in ("bfloat16", "float16") and "float32" in supported)
+    ):
+        raise NotImplementedError(
+            f"The ONNX `{onnx_op}` op does not support {comp_dt} inputs, so "
+            "this operation is not implemented yet for that dtype in the "
+            "onnxruntime backend."
+        )
+
+    src = tracing.as_input(x, "bool") if out_dt == "bool" else x
+    x_in = tracing.as_input(src, comp_dt)
+    comp_spec = tracing.ONNXKerasTensor(spec.shape, comp_dt)
+    identity = (
+        empty_identity
+        if empty_identity is not None
+        else _EMPTY_REDUCE_IDENTITY.get(keras_op)
+    )
+    red = _emit_reduce_with_empty_guard(
+        onnx_op, x_in, canon_axes, keepdims, comp_spec, identity, out_dt
+    )
+    if clamp_initial and empty_identity is not None:
+        init_comp = tracing.as_input(
+            tracing.as_input(empty_identity, out_dt), comp_dt
+        )
+        red = tracing.emit(keras_op, [red, init_comp], comp_spec)
+    return tracing.as_input(red, out_dt)
 
 
 def _unpack_dims(shape):
@@ -425,32 +579,7 @@ def sum(x, axis=None, keepdims=False):
 
 def prod(x, axis=None, keepdims=False, dtype=None):
     if tracing.is_symbolic(x):
-        spec = tracing.keras_spec(
-            "numpy", "Prod", x, axis=axis, keepdims=keepdims, dtype=dtype
-        )
-        out_dt = standardize_dtype(spec.dtype)
-        comp_dt = (
-            out_dt
-            if out_dt
-            in ("bfloat16", "float16", "float32", "float64", "int32", "int64")
-            else ("int64" if "uint" in out_dt else "int32")
-        )
-        x_in = tracing.as_input(x, comp_dt)
-        axes = _axes(axis)
-        if axes == []:
-            return tracing.as_input(x_in, out_dt)
-        inputs = [x_in]
-        if axes is not None:
-            inputs.append(
-                tracing.constant([a % x.ndim for a in axes], "int64")
-            )
-        red = tracing.emit(
-            "ReduceProd",
-            inputs,
-            tracing.ONNXKerasTensor(spec.shape, comp_dt),
-            keepdims=int(keepdims),
-        )
-        return tracing.as_input(red, out_dt)
+        return _reduce("ReduceProd", "Prod", x, axis, keepdims, dtype=dtype)
     arr = _as_eager_tensor(x)
     out_dt = (
         standardize_dtype(dtype) if dtype is not None else _sum_dtype(arr.dtype)
@@ -472,10 +601,15 @@ def mean(x, axis=None, keepdims=False):
 def _extreme(numpy_fn, name, x, axis, keepdims, initial):
     """`max` or `min`. `name` is "Max" or "Min", as Keras and ONNX call them."""
     if tracing.is_symbolic(x):
-        out = _reduce(f"Reduce{name}", name, x, axis, keepdims)
-        if initial is not None:
-            out = tracing.emit(name, [out, tracing.constant(initial, out.dtype)], out)
-        return out
+        return _reduce(
+            f"Reduce{name}",
+            name,
+            x,
+            axis,
+            keepdims,
+            empty_identity=initial,
+            clamp_initial=initial is not None,
+        )
     arr = _as_eager_tensor(x)
     return np.asarray(
         numpy_fn(arr, axis=_np_axis(axis), keepdims=keepdims, initial=initial),
