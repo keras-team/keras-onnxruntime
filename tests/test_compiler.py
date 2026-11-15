@@ -297,3 +297,302 @@ def test_symbolic_loop_and_if_subgraphs_outer_capture_and_shape_relaxation():
     )
     assert gr_val.shape == (2, 4) and br0.shape == (2, 2)
     assert float(br1) == 5.0
+
+
+def test_static_empty_axis_reductions_fold_without_reduce_nodes():
+    x4 = placeholder((None, 0, 0, 4), "float32")
+    x3 = placeholder((None, 0, 4), "float32")
+    xb = placeholder((None, 0, 4), "bool")
+    x_bf16 = placeholder((None, 0, 0, 4), "bfloat16")
+
+    outputs = [
+        ops.sum(x4),
+        ops.sum(x3, axis=1),
+        ops.sum(x3, axis=1, keepdims=True),
+        ops.sum(x4, axis=1),
+        ops.prod(x3, axis=1),
+        ops.mean(x3, axis=1),
+        ops.logsumexp(x3, axis=1),
+        ops.any(xb, axis=1),
+        ops.all(xb, axis=1),
+        ops.max(x3, axis=1, initial=-3.5),
+        ops.min(x3, axis=1, initial=7.5),
+        ops.sum(x_bf16),
+    ]
+    feeds = [
+        np.empty((2, 0, 0, 4), dtype="float32"),
+        np.empty((2, 0, 4), dtype="float32"),
+        np.empty((2, 0, 4), dtype="bool"),
+        np.empty((2, 0, 0, 4), dtype=ml_dtypes.bfloat16),
+    ]
+    results, model = run_graph([x4, x3, xb, x_bf16], outputs, feeds)
+    onnx.checker.check_model(model, full_check=True)
+    reduce_ops = [
+        n.op_type for n in model.graph.node if n.op_type.startswith("Reduce")
+    ]
+    assert reduce_ops == []
+
+    (
+        s_all,
+        s_ax1,
+        s_kd,
+        s_rem_zero,
+        p_ax1,
+        m_ax1,
+        lse_ax1,
+        any_ax1,
+        all_ax1,
+        max_init,
+        min_init,
+        s_bf16,
+    ) = results
+    assert s_all.shape == () and float(s_all) == 0.0
+    np.testing.assert_array_equal(s_ax1, np.zeros((2, 4), dtype="float32"))
+    np.testing.assert_array_equal(s_kd, np.zeros((2, 1, 4), dtype="float32"))
+    assert s_rem_zero.shape == (2, 0, 4)
+    np.testing.assert_array_equal(p_ax1, np.ones((2, 4), dtype="float32"))
+    assert m_ax1.shape == (2, 4) and np.all(np.isnan(m_ax1))
+    assert lse_ax1.shape == (2, 4) and np.all(np.isneginf(lse_ax1))
+    np.testing.assert_array_equal(any_ax1, np.zeros((2, 4), dtype="bool"))
+    np.testing.assert_array_equal(all_ax1, np.ones((2, 4), dtype="bool"))
+    np.testing.assert_array_equal(
+        max_init, np.full((2, 4), -3.5, dtype="float32")
+    )
+    np.testing.assert_array_equal(
+        min_init, np.full((2, 4), 7.5, dtype="float32")
+    )
+    assert s_bf16.dtype == ml_dtypes.bfloat16 and float(s_bf16) == 0.0
+
+
+def test_dynamic_empty_axis_reductions_guard_empty_and_nonempty_runs():
+    x = placeholder((None, None, None, 4), "float32")
+    xb = placeholder((None, None), "bool")
+
+    outputs = [
+        ops.sum(x),
+        ops.sum(x, axis=(1, -2)),
+        ops.sum(x, axis=1, keepdims=True),
+        ops.prod(x, axis=1, keepdims=True),
+        ops.mean(x, axis=1, keepdims=True),
+        ops.logsumexp(x, axis=1, keepdims=True),
+        ops.any(xb, axis=1),
+        ops.all(xb, axis=1),
+        ops.max(x, axis=1, initial=0.0),
+        ops.min(x, axis=1, initial=0.0),
+    ]
+    model, _ = build_model([x, xb], outputs)
+    onnx.checker.check_model(model, full_check=True)
+    sess, in_names = build_session([x, xb], outputs)
+
+    empty_x = np.empty((2, 0, 0, 4), dtype="float32")
+    empty_b = np.empty((2, 0), dtype="bool")
+    s0, s12, skd, pkd, mkd, lsekd, any1, all1, mx0, mn0 = run_session(
+        sess, in_names, [empty_x, empty_b]
+    )
+    assert s0.shape == () and float(s0) == 0.0
+    np.testing.assert_array_equal(s12, np.zeros((2, 4), dtype="float32"))
+    assert skd.shape == (2, 1, 0, 4)
+    assert pkd.shape == (2, 1, 0, 4)
+    assert mkd.shape == (2, 1, 0, 4)
+    assert lsekd.shape == (2, 1, 0, 4)
+    assert mx0.shape == (2, 0, 4) and mn0.shape == (2, 0, 4)
+    np.testing.assert_array_equal(any1, np.array([False, False]))
+    np.testing.assert_array_equal(all1, np.array([True, True]))
+
+    empty_single = np.empty((2, 0, 3, 4), dtype="float32")
+    _, _, _, p_s, m_s, lse_s, _, _, mx_s, mn_s = run_session(
+        sess, in_names, [empty_single, empty_b]
+    )
+    np.testing.assert_array_equal(p_s, np.ones((2, 1, 3, 4), dtype="float32"))
+    assert m_s.shape == (2, 1, 3, 4) and np.all(np.isnan(m_s))
+    assert lse_s.shape == (2, 1, 3, 4) and np.all(np.isneginf(lse_s))
+    np.testing.assert_array_equal(mx_s, np.zeros((2, 3, 4), dtype="float32"))
+    np.testing.assert_array_equal(mn_s, np.zeros((2, 3, 4), dtype="float32"))
+
+    rng = np.random.default_rng(0)
+    full_x = rng.standard_normal((2, 3, 2, 4), dtype="float32")
+    full_b = np.array([[True, False, False], [True, True, True]])
+    s0_f, s12_f, skd_f, pkd_f, mkd_f, lsekd_f, any1_f, all1_f, mx_f, mn_f = (
+        run_session(sess, in_names, [full_x, full_b])
+    )
+    np.testing.assert_allclose(s0_f, np.sum(full_x), rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(
+        s12_f, np.sum(full_x, axis=(1, 2)), rtol=1e-5, atol=1e-5
+    )
+    np.testing.assert_allclose(
+        skd_f, np.sum(full_x, axis=1, keepdims=True), rtol=1e-5, atol=1e-5
+    )
+    np.testing.assert_allclose(
+        pkd_f, np.prod(full_x, axis=1, keepdims=True), rtol=1e-5, atol=1e-5
+    )
+    np.testing.assert_allclose(
+        mkd_f, np.mean(full_x, axis=1, keepdims=True), rtol=1e-5, atol=1e-5
+    )
+    ref_lse = np.log(np.sum(np.exp(full_x), axis=1, keepdims=True))
+    np.testing.assert_allclose(lsekd_f, ref_lse, rtol=1e-5, atol=1e-5)
+    np.testing.assert_array_equal(any1_f, np.array([True, True]))
+    np.testing.assert_array_equal(all1_f, np.array([False, True]))
+    np.testing.assert_allclose(
+        mx_f, np.max(full_x, axis=1, initial=0.0), rtol=1e-5, atol=1e-5
+    )
+    np.testing.assert_allclose(
+        mn_f, np.min(full_x, axis=1, initial=0.0), rtol=1e-5, atol=1e-5
+    )
+
+
+def test_reduction_zero_overhead_and_axis_validation():
+    x_pos = placeholder((None, 3, 4), "float32")
+    x_unred_zero = placeholder((None, 0, 4), "float32")
+    x_dyn = placeholder((None, None), "float32")
+    s_ph = placeholder((), "int32")
+    frac_f32 = placeholder((2,), "float32")
+
+    outputs = [
+        ops.sum(x_pos, axis=(1, -1)),
+        ops.mean(x_unred_zero, axis=-1),
+        ops.max(x_dyn, axis=1),
+        ops.min(x_dyn, axis=1),
+        ops.sum(x_pos, axis=()),
+        ops.sum(s_ph),
+        ops.mean(s_ph),
+        ops.prod(frac_f32, dtype="bool"),
+    ]
+    feeds = [
+        np.ones((2, 3, 4), dtype="float32"),
+        np.empty((2, 0, 4), dtype="float32"),
+        np.array([[1.0, 3.0], [-2.0, 0.5]], dtype="float32"),
+        np.int32(7),
+        np.array([0.5, 0.5], dtype="float32"),
+    ]
+    results, model = run_graph(
+        [x_pos, x_unred_zero, x_dyn, s_ph, frac_f32], outputs, feeds
+    )
+    onnx.checker.check_model(model, full_check=True)
+    assert "If" not in {n.op_type for n in model.graph.node}
+    np.testing.assert_allclose(results[0], [12.0, 12.0])
+    assert results[1].shape == (2, 0)
+    np.testing.assert_allclose(results[2], [3.0, 0.5])
+    np.testing.assert_allclose(results[3], [1.0, -2.0])
+    assert results[4].shape == (2, 3, 4)
+    assert results[5].dtype == "int32" and int(results[5]) == 7
+    assert results[6].dtype == "float32" and float(results[6]) == 7.0
+    assert results[7].dtype == "bool" and bool(results[7]) is True
+
+    for dup_axis in ((1, -2), (0, 0), (2, -1)):
+        with pytest.raises(ValueError, match="Duplicate value in `axis`"):
+            ops.sum(placeholder((2, 0, 4), "float32"), axis=dup_axis)
+        with pytest.raises(ValueError, match="Duplicate value in `axis`"):
+            ops.prod(placeholder((2, 3, 4), "float32"), axis=dup_axis)
+    with pytest.raises(ValueError, match="out of bounds"):
+        ops.sum(placeholder((), "float32"), axis=0)
+    with pytest.raises(NotImplementedError, match="ReduceSum"):
+        ops.sum(placeholder((2, 0), "uint64"), axis=1)
+    with pytest.raises(NotImplementedError, match="ReduceSum"):
+        ops.sum(placeholder((None, None), "uint64"), axis=1)
+
+
+@pytest.mark.parametrize(
+    "dtype", [d for d in DTYPES if d != "uint64"]
+)
+def test_empty_and_nonempty_reduction_parity_across_dtypes(dtype):
+    np_dt = ml_dtypes.bfloat16 if dtype == "bfloat16" else dtype
+    x_static = placeholder((2, 0), dtype)
+    x_dyn = placeholder((None, None), dtype)
+    init_val = True if dtype == "bool" else 1
+
+    static_outs = [
+        ops.sum(x_static, axis=1),
+        ops.prod(x_static, axis=1),
+        ops.mean(x_static, axis=1),
+        ops.max(x_static, axis=1, initial=init_val),
+        ops.min(x_static, axis=1, initial=init_val),
+    ]
+    dyn_outs = [
+        ops.sum(x_dyn, axis=1),
+        ops.prod(x_dyn, axis=1),
+        ops.mean(x_dyn, axis=1),
+        ops.max(x_dyn, axis=1, initial=init_val),
+        ops.min(x_dyn, axis=1, initial=init_val),
+    ]
+    empty_arr = np.empty((2, 0), dtype=np_dt)
+    nonempty_arr = np.array([[1, 2], [0, 3]], dtype=np_dt)
+
+    s_res, s_model = run_graph([x_static], static_outs, [empty_arr])
+    onnx.checker.check_model(s_model, full_check=True)
+    sess, names = build_session([x_dyn], dyn_outs)
+    d_empty = run_session(sess, names, [empty_arr])
+    d_full = run_session(sess, names, [nonempty_arr])
+
+    eager_empty = [
+        np.asarray(ops.sum(empty_arr, axis=1)),
+        np.asarray(ops.prod(empty_arr, axis=1)),
+        np.asarray(ops.mean(empty_arr, axis=1)),
+        np.asarray(ops.max(empty_arr, axis=1, initial=init_val)),
+        np.asarray(ops.min(empty_arr, axis=1, initial=init_val)),
+    ]
+    eager_full = [
+        np.asarray(ops.sum(nonempty_arr, axis=1)),
+        np.asarray(ops.prod(nonempty_arr, axis=1)),
+        np.asarray(ops.mean(nonempty_arr, axis=1)),
+        np.asarray(ops.max(nonempty_arr, axis=1, initial=init_val)),
+        np.asarray(ops.min(nonempty_arr, axis=1, initial=init_val)),
+    ]
+    for got_s, got_d, exp_e in zip(s_res, d_empty, eager_empty):
+        assert got_s.dtype == exp_e.dtype and got_d.dtype == exp_e.dtype
+        np.testing.assert_allclose(
+            got_s.astype("float64"),
+            exp_e.astype("float64"),
+            equal_nan=True,
+        )
+        np.testing.assert_allclose(
+            got_d.astype("float64"),
+            exp_e.astype("float64"),
+            equal_nan=True,
+        )
+    for got_f, exp_f in zip(d_full, eager_full):
+        assert got_f.dtype == exp_f.dtype
+        np.testing.assert_allclose(
+            got_f.astype("float64"),
+            exp_f.astype("float64"),
+            rtol=2e-2 if dtype == "bfloat16" else 1e-3,
+            atol=2e-2 if dtype == "bfloat16" else 1e-3,
+        )
+
+
+class _EmptyVisionInterleave(keras.layers.Layer):
+    def call(self, text_emb, img_emb, vis_idx):
+        dummy = ops.sum(img_emb) + ops.sum(ops.cast(vis_idx, img_emb.dtype))
+        return text_emb + dummy * ops.cast(0.0, text_emb.dtype)
+
+
+def test_multimodal_empty_branch_predict_matches_eager():
+    text_in = keras.Input(shape=(6, 8), dtype="bfloat16", name="text")
+    img_in = keras.Input(shape=(None, None, 8), dtype="bfloat16", name="img")
+    idx_in = keras.Input(shape=(None,), dtype="int32", name="idx")
+    out = _EmptyVisionInterleave()(text_in, img_in, idx_in)
+    model = keras.Model({"text": text_in, "img": img_in, "idx": idx_in}, out)
+
+    text_arr = np.arange(48, dtype="float32").reshape(1, 6, 8).astype(
+        ml_dtypes.bfloat16
+    )
+    empty_batch = {
+        "text": text_arr,
+        "img": np.empty((1, 0, 0, 8), dtype=ml_dtypes.bfloat16),
+        "idx": np.empty((1, 0), dtype="int32"),
+    }
+    pred_empty = model.predict(empty_batch, verbose=0)
+    eager_empty = np.asarray(model(empty_batch))
+    np.testing.assert_array_equal(
+        pred_empty.astype("float32"), eager_empty.astype("float32")
+    )
+
+    nonempty_batch = {
+        "text": text_arr,
+        "img": np.ones((1, 1, 2, 8), dtype=ml_dtypes.bfloat16),
+        "idx": np.array([[1, 2]], dtype="int32"),
+    }
+    pred_full = model.predict(nonempty_batch, verbose=0)
+    eager_full = np.asarray(model(nonempty_batch))
+    np.testing.assert_array_equal(
+        pred_full.astype("float32"), eager_full.astype("float32")
+    )
