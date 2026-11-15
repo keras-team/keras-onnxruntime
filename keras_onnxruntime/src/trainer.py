@@ -1,3 +1,7 @@
+import collections
+import collections.abc
+import threading
+
 import numpy as np
 from keras.src import backend
 from keras.src import callbacks as callbacks_module
@@ -12,10 +16,71 @@ from keras.src.utils.python_utils import pythonify_logs
 
 from .compiler import build_session
 from .compiler import placeholder
+from .compiler import provider_cache_key
+from .compiler import resolve_providers
 from .compiler import run_session
 from .core import convert_to_numpy
 from .core import is_tensor
 from .variable import assignment_count
+
+class _LeafSpec:
+    __slots__ = ("key",)
+
+    def __init__(self, dtype, ndim, tail_shape):
+        self.key = (dtype, ndim, tail_shape)
+
+
+def _freeze_hashable_atom(val):
+    try:
+        hash(val)
+    except TypeError:
+        return ("obj", type(val), id(val))
+    return ("val", type(val), val)
+
+
+def _freeze_packed_inputs(node):
+    if isinstance(node, _LeafSpec):
+        return ("leaf", node.key)
+    if node is None:
+        return ("none", None)
+    if isinstance(node, collections.abc.Mapping):
+        return (
+            "map",
+            type(node),
+            tuple(
+                (_freeze_hashable_atom(k), _freeze_packed_inputs(v))
+                for k, v in node.items()
+            ),
+        )
+    if isinstance(node, (list, tuple, collections.deque)):
+        return (
+            "seq",
+            type(node),
+            getattr(node, "_fields", None),
+            tuple(_freeze_packed_inputs(v) for v in node),
+        )
+    if tree.is_nested(node):
+        tree_flatten_fn = getattr(node, "tree_flatten", None)
+        if callable(tree_flatten_fn):
+            children, aux = tree_flatten_fn()
+            return (
+                "custom_cls",
+                type(node),
+                _freeze_packed_inputs(aux),
+                tuple(_freeze_packed_inputs(c) for c in children),
+            )
+        return (
+            "custom",
+            type(node),
+            tuple(
+                (
+                    tuple(_freeze_hashable_atom(p) for p in path),
+                    _freeze_packed_inputs(v),
+                )
+                for path, v in tree.flatten_with_path(node)
+            ),
+        )
+    return _freeze_hashable_atom(node)
 
 
 def _is_nested_array(x):
@@ -37,6 +102,9 @@ def _is_array_batch(x):
 class Trainer(BaseTrainer):
     def __init__(self):
         super().__init__()
+        self._ort_lock = threading.Lock()
+        self._ort_session_cache = {}
+        self._ort_state_key = None
         self._ort_session = None
         self._ort_input_names = None
         self._ort_output_structure = None
@@ -45,7 +113,7 @@ class Trainer(BaseTrainer):
         self.test_function = None
         self.predict_function = None
 
-    def _ort_signature(self, x, arrays):
+    def _ort_signature(self, x, arrays, providers_key=None):
         """Everything a built session depends on besides the input values.
 
         * The inputs: their nesting (a model may branch on it), and each
@@ -53,16 +121,23 @@ class Trainer(BaseTrainer):
           out because the graph keeps it dynamic.
         * The layers: adding or removing one changes the graph.
         * The weights: they are constants in the graph.
+        * The execution providers: changing `keras.device(...)` or
+          `KERAS_ORT_PROVIDERS` requires a session bound to those providers.
         """
-        specs = [(standardize_dtype(a.dtype), a.ndim, a.shape[1:]) for a in arrays]
-        inputs = tree.pack_sequence_as(x, specs)
+        specs = [
+            _LeafSpec(standardize_dtype(a.dtype), a.ndim, a.shape[1:])
+            for a in arrays
+        ]
+        inputs = _freeze_packed_inputs(tree.pack_sequence_as(x, specs))
         layers = tuple(
             id(layer) for layer in self._flatten_layers(include_self=False)
         )
-        return inputs, layers, assignment_count()
+        if providers_key is None:
+            providers_key = provider_cache_key(resolve_providers())
+        return inputs, layers, assignment_count(), providers_key
 
-    def _build_ort_session(self, x, arrays):
-        """Traces the model by calling it once on placeholders."""
+    def _build_ort_bundle(self, x, arrays, resolved_providers):
+        """Traces the model and builds an isolated session bundle."""
         from .compiler.tensor import tracing_scope
 
         placeholders = [
@@ -78,16 +153,27 @@ class Trainer(BaseTrainer):
         flat_outputs = tree.flatten(outputs)
         # A model may return `None` for some outputs; those are not part of
         # the graph and are put back when the results are packed.
-        self._ort_output_present = [
-            output is not None for output in flat_outputs
-        ]
-        self._ort_session, self._ort_input_names = build_session(
+        output_present = [output is not None for output in flat_outputs]
+        session, input_names = build_session(
             placeholders,
             [output for output in flat_outputs if output is not None],
+            providers=resolved_providers,
         )
-        self._ort_output_structure = tree.map_structure(lambda _: None, outputs)
-        # Read after tracing: building the model creates and assigns weights.
-        self._ort_cache_key = self._ort_signature(x, arrays)
+        output_structure = tree.map_structure(lambda _: None, outputs)
+        return session, input_names, output_structure, output_present
+
+    def _record_active_bundle(self, cache_key, bundle):
+        session, input_names, output_structure, output_present = bundle
+        state_key = cache_key[1:3]
+        if self._ort_state_key is not None and state_key != self._ort_state_key:
+            self._ort_session_cache.clear()
+        self._ort_state_key = state_key
+        self._ort_session_cache[cache_key] = bundle
+        self._ort_session = session
+        self._ort_input_names = input_names
+        self._ort_output_structure = output_structure
+        self._ort_output_present = output_present
+        self._ort_cache_key = cache_key
 
     def _predict_batch(self, x):
         if getattr(self, "run_eagerly", False):
@@ -99,20 +185,33 @@ class Trainer(BaseTrainer):
             return tree.map_structure(
                 lambda v: None if v is None else convert_to_numpy(v), out
             )
+        # Resolve and validate execution providers once up front before tracing.
+        resolved_providers = resolve_providers()
+        providers_key = provider_cache_key(resolved_providers)
         arrays = [np.asarray(a) for a in tree.flatten(x)]
-        if (
-            self._ort_session is None
-            or self._ort_cache_key != self._ort_signature(x, arrays)
-        ):
-            self._build_ort_session(x, arrays)
-        results = iter(
-            run_session(self._ort_session, self._ort_input_names, arrays)
-        )
+        sig_key = self._ort_signature(x, arrays, providers_key=providers_key)
+        with self._ort_lock:
+            bundle = self._ort_session_cache.get(sig_key)
+            if bundle is not None:
+                self._ort_session = bundle[0]
+                self._ort_input_names = bundle[1]
+                self._ort_output_structure = bundle[2]
+                self._ort_output_present = bundle[3]
+                self._ort_cache_key = sig_key
+        if bundle is None:
+            bundle = self._build_ort_bundle(x, arrays, resolved_providers)
+            # Re-read signature after tracing: building an unbuilt model creates weights.
+            post_key = self._ort_signature(
+                x, arrays, providers_key=providers_key
+            )
+            with self._ort_lock:
+                self._record_active_bundle(post_key, bundle)
+        session, input_names, output_structure, output_present = bundle
+        results = iter(run_session(session, input_names, arrays))
         flat_outputs = [
-            next(results) if present else None
-            for present in self._ort_output_present
+            next(results) if present else None for present in output_present
         ]
-        return tree.pack_sequence_as(self._ort_output_structure, flat_outputs)
+        return tree.pack_sequence_as(output_structure, flat_outputs)
 
     def _symbolic_build(self, data_batch):
         model_unbuilt = not all(

@@ -1,5 +1,4 @@
 import builtins
-import contextlib
 import functools
 import inspect
 import types
@@ -842,10 +841,10 @@ def stop_gradient(variable):
     return variable
 
 
-@contextlib.contextmanager
 def device_scope(device_name):
-    del device_name
-    yield
+    from .compiler.providers import device_scope as _provider_device_scope
+
+    return _provider_device_scope(device_name)
 
 def make_unimplemented_getattr(module_name):
     """Module `__getattr__` that fails loudly for ops that do not exist yet.
