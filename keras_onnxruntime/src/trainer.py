@@ -1,10 +1,29 @@
 import numpy as np
+from keras.src import callbacks as callbacks_module
 from keras.src import tree
+from keras.src.trainers.data_adapters import data_adapter_utils
+from keras.src.trainers.epoch_iterator import EpochIterator
 from keras.src.trainers.trainer import BaseTrainer
 
 from .compiler import build_session
 from .compiler import placeholder
 from .variable import assignment_count
+
+
+def _is_nested_array(x):
+    if isinstance(x, (np.ndarray, np.generic)):
+        return True
+    if isinstance(x, (tuple, list)):
+        return bool(x) and all(_is_nested_array(v) for v in x)
+    if isinstance(x, dict):
+        return bool(x) and all(_is_nested_array(v) for v in x.values())
+    return False
+
+
+def _is_array_batch(x):
+    if isinstance(x, (int, float, bool)):
+        return True
+    return _is_nested_array(x)
 
 
 class Trainer(BaseTrainer):
@@ -52,7 +71,7 @@ class Trainer(BaseTrainer):
         # Read after tracing: building the model creates and assigns weights.
         self._ort_cache_key = self._ort_signature(x, arrays)
 
-    def predict_on_batch(self, x):
+    def _predict_batch(self, x):
         arrays = [np.asarray(a) for a in tree.flatten(x)]
         if (
             self._ort_session is None
@@ -68,5 +87,73 @@ class Trainer(BaseTrainer):
         ]
         return tree.pack_sequence_as(self._ort_output_structure, flat_outputs)
 
+    def predict_step(self, data):
+        x, _, _ = data_adapter_utils.unpack_x_y_sample_weight(data)
+        return self._predict_batch(x)
+
+    def predict_on_batch(self, x):
+        return self._predict_batch(x)
+
     def predict(self, x, batch_size=None, verbose="auto", steps=None, callbacks=None):
-        return self.predict_on_batch(x)
+        is_arrays = _is_array_batch(x)
+        if (
+            is_arrays
+            and batch_size is None
+            and steps is None
+            and callbacks is None
+            and type(self).predict_step is Trainer.predict_step
+        ):
+            return self._predict_batch(x)
+
+        epoch_iterator = EpochIterator(
+            x=x,
+            batch_size=batch_size,
+            steps_per_epoch=steps,
+            shuffle=False,
+            steps_per_execution=self.steps_per_execution,
+        )
+        if not isinstance(callbacks, callbacks_module.CallbackList):
+            callbacks = callbacks_module.CallbackList(
+                callbacks,
+                add_progbar=verbose != 0,
+                verbose=verbose,
+                epochs=1,
+                steps=epoch_iterator.num_batches,
+                model=self,
+            )
+
+        self.stop_predicting = False
+        callbacks.on_predict_begin()
+        batches = []
+        for begin_step, end_step, data in epoch_iterator:
+            callbacks.on_predict_batch_begin(begin_step)
+            step_outputs = [self.predict_step(d) for d in data]
+            batch_out = (
+                step_outputs[0]
+                if len(step_outputs) == 1
+                else self._concat_batch_outputs(step_outputs)
+            )
+            batches.append(batch_out)
+            callbacks.on_predict_batch_end(end_step, {"outputs": batch_out})
+            if self.stop_predicting:
+                break
+        callbacks.on_predict_end()
+
+        if not batches:
+            if is_arrays:
+                return self.predict_step((x,))
+            return []
+        if len(batches) == 1:
+            return batches[0]
+        return self._concat_batch_outputs(batches)
+
+    @staticmethod
+    def _concat_batch_outputs(batches):
+        flat_per_step = [tree.flatten(b) for b in batches]
+        merged_flat = [
+            None
+            if col[0] is None
+            else np.concatenate([np.atleast_1d(c) for c in col], axis=0)
+            for col in zip(*flat_per_step)
+        ]
+        return tree.pack_sequence_as(batches[0], merged_flat)

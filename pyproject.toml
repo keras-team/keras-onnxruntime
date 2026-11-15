@@ -12,12 +12,29 @@ authors = [
 ]
 dependencies = [
     "keras>=3.0.0",
+    "numpy",
     "onnxruntime",
     "onnx",
-    "scipy"
+    "scipy",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest",
+]
+kerashub = [
+    "grain",
+    "huggingface_hub",
+    "kagglehub!=1.0.1",
+    "kagglesdk",
+    "regex",
+    "rich",
+    "safetensors",
+    "sentencepiece",
+    "tokenizers",
+]
+
+[tool.pytest.ini_options]
+markers = [
+    "large: end-to-end pretrained checkpoint tests (enable with RUN_LARGE_TESTS=1)",
 ]

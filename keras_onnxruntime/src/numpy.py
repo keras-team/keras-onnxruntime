@@ -25,7 +25,7 @@ def _promote(*xs, force_float=False, int64_to_floatx=False):
         return strong[0]
     args = [_operand_dtype(x) for x in xs] + ([float] if force_float else [])
     dt = dtypes.result_type(*args)
-    if any(d in ("int64", "uint64", "float64") for d in strong):
+    if builtins.any(d in ("int64", "uint64", "float64") for d in strong):
         if dt == "float32":
             if not (int64_to_floatx and set(strong) == {"int64"}):
                 dt = "float64"
@@ -434,13 +434,32 @@ def max(x, axis=None, keepdims=False, initial=None):
 def min(x, axis=None, keepdims=False, initial=None):
     return _extreme(np.min, "Min", x, axis, keepdims, initial)
 
+def any(x, axis=None, keepdims=False):
+    if tracing.is_symbolic(x):
+        b = core.cast(x, "bool")
+        return not_equal(
+            sum(core.cast(b, "int32"), axis=axis, keepdims=keepdims), 0
+        )
+    arr = _as_eager_tensor(x)
+    return np.asarray(np.any(arr, axis=_np_axis(axis), keepdims=keepdims), dtype=bool)
+
+def all(x, axis=None, keepdims=False):
+    if tracing.is_symbolic(x):
+        b = core.cast(x, "bool")
+        return equal(
+            sum(core.cast(logical_not(b), "int32"), axis=axis, keepdims=keepdims),
+            0,
+        )
+    arr = _as_eager_tensor(x)
+    return np.asarray(np.all(arr, axis=_np_axis(axis), keepdims=keepdims), dtype=bool)
+
 def reshape(x, new_shape):
     raw_dims = _unpack_dims(new_shape)
     if tracing.any_symbolic(x, raw_dims):
         x_t = x if tracing.is_symbolic(x) else _as_eager_tensor(x)
         x_dtype = standardize_dtype(x_t.dtype)
         none_positions = [i for i, d in enumerate(raw_dims) if d is None]
-        has_explicit_neg_one = any(
+        has_explicit_neg_one = builtins.any(
             d is not None and not tracing.is_symbolic(d) and int(d) == -1
             for d in raw_dims
         )
@@ -461,10 +480,10 @@ def reshape(x, new_shape):
                         f"Cannot infer `None` at axis {pos} in reshape target "
                         f"{raw_dims} for input shape {x_t.shape}."
                     )
-        has_neg_one = any(not tracing.is_symbolic(d) and int(d) == -1 for d in dims)
+        has_neg_one = builtins.any(not tracing.is_symbolic(d) and int(d) == -1 for d in dims)
         attrs = {} if has_neg_one else {"allowzero": 1}
         if not tracing.any_symbolic(dims):
-            if has_neg_one and any(int(d) == 0 for d in dims):
+            if has_neg_one and builtins.any(int(d) == 0 for d in dims):
                 raise ValueError(
                     f"Cannot infer `-1` in reshape target {dims} containing 0."
                 )
@@ -579,7 +598,7 @@ def _canonicalize_einsum_equation(subscripts):
 
 def _contraction_dtype(*xs):
     dt = _promote(*xs)
-    if all(
+    if builtins.all(
         hasattr(x, "dtype") and standardize_dtype(x.dtype) == "int8" for x in xs
     ):
         return "int32"
@@ -1036,7 +1055,7 @@ def _normalize_pad_width(pad_width, ndim):
                     "`pad_width` must have the same length as `x.shape`. "
                     f"Received pad_width={pad_width} for rank {ndim}."
                 )
-    if any(b < 0 or a < 0 for b, a in pairs):
+    if builtins.any(b < 0 or a < 0 for b, a in pairs):
         raise ValueError(
             f"`pad_width` cannot contain negative values, got {pad_width}."
         )
@@ -1098,5 +1117,101 @@ def var(x, axis=None, keepdims=False):
 
 def std(x, axis=None, keepdims=False):
     return sqrt(var(x, axis=axis, keepdims=keepdims))
+
+
+def _arg_extreme(numpy_fn, onnx_op, x, axis=None, keepdims=False):
+    if tracing.is_symbolic(x):
+        if x.ndim == 0:
+            return tracing.constant(0, "int32")
+        x_dt = standardize_dtype(x.dtype)
+        if x_dt == "bool":
+            x_in = core.cast(x, "uint8")
+        elif "float" in x_dt:
+            work_dt = "float32" if x_dt == "float16" else x_dt
+            x_w = core.cast(x, work_dt) if x_dt != work_dt else x
+            neg_eps = np.nextafter(
+                np.array(0, dtype=work_dt), np.array(-1, dtype=work_dt)
+            )
+            is_neg_zero = logical_and(
+                equal(x_w, tracing.constant(0, work_dt)),
+                less(reciprocal(x_w), tracing.constant(0, work_dt)),
+            )
+            x_in = where(is_neg_zero, tracing.constant(neg_eps, work_dt), x_w)
+        else:
+            x_in = x
+        if axis is None:
+            flat = reshape(x_in, (-1,))
+            idx64 = tracing.emit(
+                onnx_op,
+                [flat],
+                tracing.ONNXKerasTensor((), "int64"),
+                axis=0,
+                keepdims=0,
+            )
+            res = core.cast(idx64, "int32")
+            return reshape(res, (1,) * x_in.ndim) if keepdims else res
+        ax = canonicalize_axis(int(axis), x_in.ndim)
+        out_shape = (
+            tuple(1 if i == ax else d for i, d in enumerate(x_in.shape))
+            if keepdims
+            else tuple(d for i, d in enumerate(x_in.shape) if i != ax)
+        )
+        idx64 = tracing.emit(
+            onnx_op,
+            [x_in],
+            tracing.ONNXKerasTensor(out_shape, "int64"),
+            axis=ax,
+            keepdims=int(bool(keepdims)),
+        )
+        return core.cast(idx64, "int32")
+
+    arr = _as_eager_tensor(x)
+    dt = standardize_dtype(arr.dtype)
+    if "float" in dt and arr.ndim > 0:
+        w_dt = "float32" if dt == "float16" else dt
+        arr = arr.astype(w_dt, copy=False)
+        neg_zero = (arr == 0.0) & np.signbit(arr)
+        neg_eps = np.nextafter(
+            np.array(0, dtype=arr.dtype), np.array(-1, dtype=arr.dtype)
+        )
+        arr = np.where(neg_zero, neg_eps, arr)
+    return np.asarray(
+        numpy_fn(arr, axis=_np_axis(axis), keepdims=keepdims), dtype="int32"
+    )
+
+
+def argmax(x, axis=None, keepdims=False):
+    return _arg_extreme(np.argmax, "ArgMax", x, axis=axis, keepdims=keepdims)
+
+
+def argmin(x, axis=None, keepdims=False):
+    return _arg_extreme(np.argmin, "ArgMin", x, axis=axis, keepdims=keepdims)
+
+
+def cumsum(x, axis=None, dtype=None):
+    if tracing.is_symbolic(x):
+        out_dtype = standardize_dtype(
+            dtypes.result_type(dtype or x.dtype)
+        )
+        if out_dtype == "bool":
+            out_dtype = "int32"
+        x_in = core.cast(x, out_dtype) if standardize_dtype(x.dtype) != out_dtype else x
+        if axis is None:
+            src = reshape(x_in, (-1,))
+            ax = 0
+        else:
+            src = x_in
+            ax = canonicalize_axis(int(axis), x_in.ndim)
+        return tracing.emit(
+            "CumSum",
+            [src, tracing.constant([ax], "int64")],
+            tracing.ONNXKerasTensor(src.shape, out_dtype),
+        )
+    arr = _as_eager_tensor(x)
+    out_dtype = standardize_dtype(dtypes.result_type(dtype or arr.dtype))
+    if out_dtype == "bool":
+        out_dtype = "int32"
+    return np.asarray(np.cumsum(arr, axis=_np_axis(axis), dtype=out_dtype), dtype=out_dtype)
+
 
 __getattr__ = core.make_unimplemented_getattr("numpy")

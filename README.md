@@ -1,19 +1,112 @@
 # keras-onnxruntime
 
-An unofficial ONNX Runtime pluggable backend for Keras 3.
+An ONNX Runtime pluggable inference backend for **Keras 3** and **KerasHub**.
+
+`keras-onnxruntime` runs Keras 3 models and pretrained KerasHub architectures (`BertTextClassifier`, `BertBackbone`, `GemmaCausalLM`, `GemmaBackbone`, CNNs, and Functional/Subclassed models) directly on **ONNX Runtime** with **zero runtime dependency on TensorFlow, JAX, or PyTorch**.
+
+## Highlights
+
+- **Dual-Mode Execution:**
+  - **Eager mode** (`model(x)` / `keras.ops.*`): executes immediately in NumPy/SciPy for interactive debugging, weight initialization, and dynamic control flow (`while_loop` KV-cached autoregressive `.generate()`).
+  - **Compiled ONNX mode** (`model.predict(x)`): traces `model.call` once on symbolic `ONNXKerasTensor` placeholders into a validated **ONNX opset 18** (`IR v9`) `ModelProto` and executes it via `onnxruntime.InferenceSession`, caching the compiled session across batch sizes and automatically retracing if input ranks, non-batch dimensions, dtypes, layer topology, or weights change.
+- **Lightweight & Framework-Free:** Requires only `keras`, `numpy`, `scipy`, `onnx`, and `onnxruntime`.
+- **Numerical Parity with JAX:** Matches `KERAS_BACKEND=jax` within float32 round-off (`1e-7` to `3.5e-6` max absolute difference across 4M–110M parameter pretrained KerasHub Transformers) and produces bit-identical greedy token sequences in `GemmaCausalLM.generate()`.
 
 ## Installation
 
 ```bash
 pip install -e .
+
+# Optional: TensorFlow-free KerasHub & test dependencies
+pip install -e ".[dev,kerashub]"
+pip install --no-deps git+https://github.com/keras-team/keras-hub.git
 ```
 
-## Usage
+## Quickstart
+
+### Keras 3 Models
 
 ```python
 import os
+
 os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
 os.environ["KERAS_BACKEND"] = "onnxruntime"
 
 import keras
+import numpy as np
+
+inputs = keras.Input(shape=(32, 32, 3))
+x = keras.layers.Conv2D(16, 3, padding="same", activation="silu")(inputs)
+x = keras.layers.BatchNormalization()(x)
+x = keras.layers.GlobalAveragePooling2D()(x)
+outputs = keras.layers.Dense(10, activation="softmax")(x)
+model = keras.Model(inputs, outputs)
+
+batch = np.random.randn(4, 32, 32, 3).astype("float32")
+probs = model.predict(batch)  # Compiled & cached ONNX Runtime InferenceSession
+```
+
+### KerasHub Pretrained Models (`BertTextClassifier` & `GemmaCausalLM`)
+
+```python
+import os
+
+os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
+os.environ["KERAS_BACKEND"] = "onnxruntime"
+
+import keras_hub
+import numpy as np
+
+# 1. Pretrained BERT text classification from raw strings
+classifier = keras_hub.models.BertTextClassifier.from_preset(
+    "bert_tiny_en_uncased_sst2"
+)
+logits = classifier.predict(
+    [
+        "An exhilarating masterpiece with brilliant performances.",
+        "Dull, predictable, and painfully slow.",
+    ]
+)
+
+# 2. Pretrained Gemma causal LM forward pass & autoregressive generation
+gemma = keras_hub.models.GemmaCausalLM.from_preset(
+    "hf://ariG23498/tiny-gemma-test", preprocessor=None
+)
+gemma.compile(sampler="greedy")
+prompt = {
+    "token_ids": np.array([[2, 14, 29, 43, 0, 0, 0, 0]], dtype="int32"),
+    "padding_mask": np.array([[1, 1, 1, 1, 0, 0, 0, 0]], dtype="int32"),
+}
+logits = gemma.predict(prompt)
+generated = gemma.generate(prompt, stop_token_ids=[1])
+```
+
+## KerasHub Numerical Parity & CPU Benchmark (JAX vs ONNX Runtime)
+
+Measured on Linux `x86_64` (`n2-highmem-64`, `onnxruntime 1.32.0`, `jax 0.10.2`, `float32`, CPU):
+
+| Pretrained Model | Parameters | Max `\|JAX - ORT\|` | Mean `\|JAX - ORT\|` | Top-1 / Token Match | JAX Median (ms) | ORT Median (ms) |
+| :--- | ---: | ---: | ---: | :---: | ---: | ---: |
+| `bert_tiny_en_uncased_sst2` (`BertTextClassifier`, raw strings) | 4,386,178 | `7.153e-07` | `5.364e-07` | `True` | 1063.47 | **61.81** |
+| `bert_base_en_uncased` (`BertBackbone`, 12-layer encoder) | 109,482,240 | `3.487e-06` | `2.020e-07` | `True` | 40.05 | 57.22 |
+| `hf://ariG23498/tiny-gemma-test` (`GemmaCausalLM`, `.predict` + `.generate`) | 8,342,624 | `4.470e-07` | `5.176e-08` | `True` (exact IDs) | 39.76 | **4.96** |
+| `hf://ariG23498/tiny-gemma-2-test` (`GemmaCausalLM`, sliding window + softcap) | 8,473,760 | `5.960e-07` | `7.718e-08` | `True` (exact IDs) | 42.60 | **6.64** |
+
+Reproduce with:
+
+```bash
+python benchmarks/verify_kerashub_parity.py
+```
+
+## Architecture & Operator Coverage
+
+- **`keras_onnxruntime/src/compiler/`**: Symbolic `ONNXKerasTensor` graph recorder, ONNX opset 18 dtype/schema guardrails, topological builder (`IR v9`), and `onnxruntime.InferenceSession` compiler.
+- **`keras_onnxruntime/src/numpy.py`**: Elementwise arithmetic & trig, Keras dtype promotion, comparisons & logical ops, `where`, reductions (`sum`, `mean`, `var`, `std`, `max`, `min`, `any`, `all`, `argmax`, `argmin`, `cumsum`), tensor manipulation (`reshape`, `transpose`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `split`, `tile`, `repeat`, `pad`, `take`, `broadcast_to`, `tril`, `triu`), and contractions (`matmul`, `dot`, `tensordot`, `einsum`).
+- **`keras_onnxruntime/src/nn.py`**: 1D/2D/3D `conv`, `depthwise_conv`, `separable_conv`, `conv_transpose`, `max_pool`, `average_pool`, fused & general `layer_normalization`, `rms_normalization`, `batch_normalization`, `moments`, `one_hot`, `dot_product_attention` (MHA, GQA, MQA, causal, masked), `softmax`, `log_softmax`, `gelu`, `silu`/`swish`, `relu`, `relu6`, `elu`, `selu`, `leaky_relu`, `softplus`, `log_sigmoid`, `hard_sigmoid`, `hard_silu`/`hard_swish`, and `squareplus`.
+- **`keras_onnxruntime/src/math.py` & `random.py` & `core.py`**: `erf`, `rsqrt`, `logsumexp`, `top_k`, `normal`, `truncated_normal`, `uniform`, `randint`, `dropout`, `slice`, `slice_update`, `while_loop`, `cond`, and `Trainer` (`EpochIterator` + cached ONNX Runtime `predict`).
+
+## Running Tests
+
+```bash
+KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_BACKEND=onnxruntime pytest tests/
 ```

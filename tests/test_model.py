@@ -439,3 +439,67 @@ def test_gemma_style_gqa_rope_rmsnorm_decoder_model_predict():
         eager = np.asarray(model(ids, training=False))
         assert pred.shape == eager.shape == (batch, length, dim)
         np.testing.assert_allclose(pred, eager, rtol=1e-5, atol=1e-5)
+
+
+def test_predict_supports_batch_size_steps_callbacks_and_predict_step():
+    dense = keras.layers.Dense(3)
+    dense(np.zeros((1, 4), dtype="float32"))
+    model = _model_from(lambda t: {"out": dense(t), "empty": None})
+
+    x = _uniform(7, 4)
+    seen_batches = []
+
+    class RecordCallback(keras.callbacks.Callback):
+        def on_predict_batch_end(self, batch, logs=None):
+            seen_batches.append((batch, logs["out"].shape[0]))
+
+    res = model.predict(x, batch_size=3, verbose=0, callbacks=[RecordCallback()])
+    assert seen_batches == [(0, 3), (1, 3), (2, 1)]
+    assert res["empty"] is None
+    np.testing.assert_allclose(res["out"], _dense(dense, x), rtol=1e-5, atol=1e-6)
+
+    partial = model.predict(x, batch_size=2, steps=2, verbose=0)
+    np.testing.assert_allclose(
+        partial["out"], _dense(dense, x[:4]), rtol=1e-5, atol=1e-6
+    )
+
+    empty_res = model.predict(np.zeros((0, 4), dtype="float32"), batch_size=2, verbose=0)
+    assert empty_res["out"].shape == (0, 3) and empty_res["empty"] is None
+
+    class ScaledPredictModel(keras.Model):
+        def __init__(self):
+            super().__init__()
+            self.linear = keras.layers.Dense(2)
+
+        def call(self, inputs):
+            return self.linear(inputs)
+
+        def predict_step(self, data):
+            return {"scaled": super().predict_step(data) * 3.0}
+
+    sub = ScaledPredictModel()
+    xs = _uniform(5, 4)
+    np.testing.assert_allclose(
+        sub.predict(xs, batch_size=2, verbose=0)["scaled"],
+        np.asarray(sub(xs)) * 3.0,
+        rtol=1e-5,
+        atol=1e-6,
+    )
+    sub_empty = sub.predict(np.zeros((0, 4), dtype="float32"), batch_size=2, verbose=0)
+    assert set(sub_empty) == {"scaled"} and sub_empty["scaled"].shape == (0, 2)
+
+    # Nested Python lists must reach EpochIterator (raising ValueError) rather than flattening to scalars.
+    single_inp_model = keras.Sequential([keras.Input((3,)), keras.layers.Dense(2)])
+    with pytest.raises(ValueError):
+        single_inp_model.predict([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], verbose=0)
+
+    # 0-D scalar outputs per batch concatenate cleanly across multiple batches.
+    scalar_out_model = _model_from(lambda t: keras.ops.sum(t))
+    xb = np.arange(12, dtype="float32").reshape(6, 2)
+    got_scalars = scalar_out_model.predict(xb, batch_size=2, verbose=0)
+    np.testing.assert_allclose(
+        got_scalars,
+        np.array([xb[:2].sum(), xb[2:4].sum(), xb[4:].sum()], dtype="float32"),
+        rtol=1e-6,
+        atol=1e-6,
+    )
