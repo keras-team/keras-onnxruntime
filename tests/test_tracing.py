@@ -901,20 +901,14 @@ def test_not_yet_supported_traced_arguments_raise():
         nn_ops.one_hot(placeholder((None,), "int32"), index)
     with pytest.raises(NotImplementedError, match="synchronized=True"):
         nn_ops.moments(x, axes=[1], synchronized=True)
-    with pytest.raises(NotImplementedError, match="Symbolic `dropout`"):
-        random_ops.dropout(x, 0.5)
-    with pytest.raises(NotImplementedError, match="Symbolic `while_loop`"):
-        backend_ops.core.while_loop(lambda v: True, lambda v: v, (x,))
-    with pytest.raises(NotImplementedError, match="Symbolic `cond`"):
-        backend_ops.core.cond(placeholder((), "bool"), lambda: 1, lambda: 0)
     with pytest.raises(NotImplementedError, match="Single-argument `where"):
         numpy_ops.where(x > 0)
     with pytest.raises(NotImplementedError, match="Boolean.*indexing"):
         _ = x[x > 0]
     with pytest.raises(NotImplementedError, match="Fancy"):
         _ = x[[0, 1]]
-    with pytest.raises(NotImplementedError, match="Symbolic slice bounds"):
-        _ = x[:index]
+    with pytest.raises(NotImplementedError, match="Symbolic slice step"):
+        _ = x[::index]
 
 
 @pytest.mark.parametrize(

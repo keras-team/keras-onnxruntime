@@ -54,6 +54,8 @@ def _eager_float_unary(np_fn, x):
 def _binary(onnx_op, keras_op, x1, x2, dtype=None):
     spec = tracing.keras_spec("numpy", keras_op, x1, x2)
     out_dt = dtype or _promote(x1, x2, force_float=(keras_op == "Divide"))
+    if out_dt == "bool" and onnx_op in ("Add", "Mul"):
+        onnx_op = "Or" if onnx_op == "Add" else "And"
     spec = tracing.ONNXKerasTensor(spec.shape, out_dt)
     inputs = [tracing.as_input(x1, out_dt), tracing.as_input(x2, out_dt)]
     return tracing.emit(onnx_op, inputs, spec)
@@ -414,7 +416,8 @@ def prod(x, axis=None, keepdims=False, dtype=None):
         out_dt = standardize_dtype(spec.dtype)
         comp_dt = (
             out_dt
-            if out_dt in ("float16", "float32", "float64", "int32", "int64")
+            if out_dt
+            in ("bfloat16", "float16", "float32", "float64", "int32", "int64")
             else ("int64" if "uint" in out_dt else "int32")
         )
         x_in = tracing.as_input(x, comp_dt)
@@ -1171,7 +1174,7 @@ def _arg_extreme(numpy_fn, onnx_op, x, axis=None, keepdims=False):
         if x_dt == "bool":
             x_in = core.cast(x, "uint8")
         elif "float" in x_dt:
-            work_dt = "float32" if x_dt == "float16" else x_dt
+            work_dt = "float32" if x_dt in ("float16", "bfloat16") else x_dt
             x_w = core.cast(x, work_dt) if x_dt != work_dt else x
             neg_eps = np.nextafter(
                 np.array(0, dtype=work_dt), np.array(-1, dtype=work_dt)
@@ -1212,7 +1215,7 @@ def _arg_extreme(numpy_fn, onnx_op, x, axis=None, keepdims=False):
     arr = _as_eager_tensor(x)
     dt = standardize_dtype(arr.dtype)
     if "float" in dt and arr.ndim > 0:
-        w_dt = "float32" if dt == "float16" else dt
+        w_dt = "float32" if dt in ("float16", "bfloat16") else dt
         arr = arr.astype(w_dt, copy=False)
         neg_zero = (arr == 0.0) & np.signbit(arr)
         neg_eps = np.nextafter(
@@ -1373,7 +1376,11 @@ def isinf(x):
         spec = tracing.ONNXKerasTensor(x.shape, "bool")
         if "float" not in dt:
             return full_like(x, False, dtype="bool")
-        x_in = tracing.as_input(x, "float32") if dt == "float16" else x
+        x_in = (
+            tracing.as_input(x, "float32")
+            if dt in ("float16", "bfloat16")
+            else x
+        )
         return tracing.emit("IsInf", [x_in], spec)
     return np.isinf(_as_eager_tensor(x))
 
@@ -1502,6 +1509,14 @@ def count_nonzero(x, axis=None):
     )
 
 
+def _float_finfo(dt):
+    if dt == "bfloat16":
+        import ml_dtypes
+
+        return ml_dtypes.finfo(ml_dtypes.bfloat16)
+    return np.finfo(dt)
+
+
 def nan_to_num(x, nan=0.0, posinf=None, neginf=None):
     if tracing.is_symbolic(x):
         dt = standardize_dtype(x.dtype)
@@ -1509,7 +1524,7 @@ def nan_to_num(x, nan=0.0, posinf=None, neginf=None):
             return core.cast(x, "int32")
         if "float" not in dt:
             return x
-        finfo = np.finfo(dt)
+        finfo = _float_finfo(dt)
         p_val = float(finfo.max if posinf is None else posinf)
         n_val = float(finfo.min if neginf is None else neginf)
         out = where(isnan(x), tracing.constant(nan, dt), x)
@@ -1520,6 +1535,15 @@ def nan_to_num(x, nan=0.0, posinf=None, neginf=None):
     arr = _as_eager_tensor(x)
     if arr.dtype == np.bool_:
         arr = arr.astype("int32")
+    dt = standardize_dtype(arr.dtype)
+    if dt == "bfloat16":
+        finfo = _float_finfo("bfloat16")
+        p_val = finfo.max if posinf is None else np.asarray(posinf, dtype=arr.dtype)
+        n_val = finfo.min if neginf is None else np.asarray(neginf, dtype=arr.dtype)
+        nan_val = np.asarray(nan, dtype=arr.dtype)
+        out = np.where(np.isnan(arr), nan_val, arr)
+        out = np.where(np.isposinf(arr), p_val, out)
+        return np.where(np.isneginf(arr), n_val, out)
     return np.nan_to_num(arr, nan=nan, posinf=posinf, neginf=neginf)
 
 

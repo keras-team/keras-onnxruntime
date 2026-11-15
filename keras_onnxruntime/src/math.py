@@ -1,6 +1,8 @@
 import numpy as np
 import scipy.special
 
+from keras.src.backend.common import standardize_dtype
+
 from . import core
 from . import numpy as numpy_ops
 from .compiler import tensor as tracing
@@ -67,14 +69,15 @@ def rsqrt(x):
         root = tracing.emit("Sqrt", [tracing.as_input(x, spec.dtype)], spec)
         return tracing.emit("Reciprocal", [root], spec)
     arr = numpy_ops._as_eager_tensor(x)
-    dt = arr.dtype.name
-    if dt not in ("float16", "float32", "float64"):
+    dt = standardize_dtype(arr.dtype)
+    if dt not in ("bfloat16", "float16", "float32", "float64"):
         raise NotImplementedError(
             f"The ONNX `Sqrt` op does not support {dt} inputs, so "
             "this operation is not implemented yet for that dtype in the "
             "onnxruntime backend."
         )
-    return np.reciprocal(np.sqrt(arr)).astype(dt)
+    work = arr.astype(np.float32) if dt == "bfloat16" else arr
+    return np.reciprocal(np.sqrt(work)).astype(tracing.to_numpy_dtype(dt))
 
 
 def erf(x):
@@ -82,14 +85,15 @@ def erf(x):
         spec = tracing.keras_spec("math", "Erf", x)
         return tracing.emit("Erf", [tracing.as_input(x, spec.dtype)], spec)
     arr = numpy_ops._as_eager_tensor(x)
-    dt = arr.dtype.name
-    if dt not in ("float16", "float32"):
+    dt = standardize_dtype(arr.dtype)
+    if dt not in ("bfloat16", "float16", "float32"):
         raise NotImplementedError(
             f"The ONNX `Erf` op does not support {dt} inputs, so "
             "this operation is not implemented yet for that dtype in the "
             "onnxruntime backend."
         )
-    return scipy.special.erf(arr).astype(dt)
+    work = arr.astype(np.float32) if dt in ("bfloat16", "float16") else arr
+    return scipy.special.erf(work).astype(tracing.to_numpy_dtype(dt))
 
 
 def logsumexp(x, axis=None, keepdims=False):
@@ -99,11 +103,12 @@ def logsumexp(x, axis=None, keepdims=False):
         )
     arr = numpy_ops._as_eager_tensor(x)
     dt = numpy_ops._promote(arr, force_float=True, int64_to_floatx=True)
+    exec_dt = np.float32 if dt == "bfloat16" else tracing.to_numpy_dtype(dt)
     return np.asarray(
         scipy.special.logsumexp(
-            arr.astype(dt), axis=numpy_ops._np_axis(axis), keepdims=keepdims
+            arr.astype(exec_dt), axis=numpy_ops._np_axis(axis), keepdims=keepdims
         ),
-        dtype=dt,
+        dtype=tracing.to_numpy_dtype(dt),
     )
 
 

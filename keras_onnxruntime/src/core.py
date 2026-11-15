@@ -1,4 +1,7 @@
 import builtins
+import functools
+import inspect
+import types
 
 import numpy as np
 from keras.src import tree
@@ -36,7 +39,7 @@ def convert_to_tensor(x, dtype=None, sparse=None, ragged=None):
         )
     tensor = np.asarray(x)
     if dtype is not None:
-        tensor = tensor.astype(dtype)
+        tensor = tensor.astype(tracing.to_numpy_dtype(dtype))
     return tensor
 
 def convert_to_numpy(x):
@@ -294,37 +297,312 @@ def slice_update(inputs, start_indices, updates):
                 tracing.ONNXKerasTensor(mid_shape, x_dtype),
             )
             mid_updated = _update_from_axis(mid, ax + 1)
-        return numpy_ops.concatenate([before, mid_updated, after], axis=ax)
+        res = numpy_ops.concatenate([before, mid_updated, after], axis=ax)
+        res.shape = cur_sym.shape
+        return res
 
     return _update_from_axis(x_t, 0)
 
 
-def while_loop(cond, body, loop_vars, maximum_iterations=None):
-    if tracing.any_symbolic(loop_vars, maximum_iterations):
-        raise NotImplementedError(
-            "Symbolic `while_loop` is not implemented yet for the "
-            "onnxruntime backend."
+def _has_symbolic_leaf(*structures):
+    return builtins.any(
+        tracing.is_symbolic(v) for v in tree.flatten(structures)
+    )
+
+
+def _emit_loop(trip_count, init_cond, init_struct, trace_step_fn, loop_name):
+    from keras.src.backend.common import standardize_dtype
+
+    from . import numpy as numpy_ops
+
+    flat_init = [
+        v if tracing.is_symbolic(v) else convert_to_tensor(v)
+        for v in tree.flatten(init_struct)
+    ]
+    if not flat_init:
+        return init_struct
+
+    init_shapes = [tuple(v.shape) for v in flat_init]
+    dtypes = [standardize_dtype(v.dtype) for v in flat_init]
+
+    def _trace_body(shapes):
+        start_uid = tracing.current_node_uid()
+        iter_ph = tracing.placeholder((), "int64")
+        cond_ph = tracing.placeholder((), "bool")
+        state_phs = [
+            tracing.placeholder(s, dt) for s, dt in zip(shapes, dtypes)
+        ]
+        packed_phs = tree.pack_sequence_as(init_struct, state_phs)
+        with StatelessScope(), tracing.tracing_scope():
+            cond_next_raw, next_struct = trace_step_fn(
+                iter_ph, cond_ph, packed_phs
+            )
+        cond_next = numpy_ops.reshape(
+            tracing.as_input(cond_next_raw, "bool"), ()
         )
-    current_iter = 0
+        flat_next_raw = tree.flatten(next_struct)
+        if len(flat_next_raw) != len(state_phs):
+            raise ValueError(
+                f"`{loop_name}` body must return the same number of state "
+                f"tensors as its inputs ({len(state_phs)}), got "
+                f"{len(flat_next_raw)}."
+            )
+        flat_next = []
+        for in_ph, out_v, dt in zip(state_phs, flat_next_raw, dtypes):
+            out_t = tracing.as_input(out_v, dt)
+            if len(out_t.shape) != len(in_ph.shape):
+                raise ValueError(
+                    f"`{loop_name}` body changed state tensor rank from "
+                    f"{len(in_ph.shape)} ({in_ph.shape}) to "
+                    f"{len(out_t.shape)} ({out_t.shape})."
+                )
+            flat_next.append(out_t)
+        return (
+            iter_ph,
+            cond_ph,
+            state_phs,
+            cond_next,
+            flat_next,
+            start_uid,
+        )
+
+    (
+        iter_ph,
+        cond_ph,
+        state_phs,
+        cond_next,
+        flat_next,
+        start_uid,
+    ) = _trace_body(init_shapes)
+
+    relaxed_shapes = [
+        tuple(
+            d_in if d_in == d_out else None
+            for d_in, d_out in zip(s_in, out_v.shape)
+        )
+        for s_in, out_v in zip(init_shapes, flat_next)
+    ]
+    if relaxed_shapes != init_shapes:
+        (
+            iter_ph,
+            cond_ph,
+            state_phs,
+            cond_next,
+            flat_next,
+            start_uid,
+        ) = _trace_body(relaxed_shapes)
+
+    body_sg = tracing.SubgraphSpec(
+        loop_name,
+        [iter_ph, cond_ph, *state_phs],
+        [cond_next, *flat_next],
+        start_uid,
+    )
+    outer_deps = tracing.collect_subgraph_outer_deps(body_sg)
+    loop_inputs = [
+        trip_count,
+        init_cond,
+        *[
+            v if tracing.is_symbolic(v) else tracing.as_input(v, dt)
+            for v, dt in zip(flat_init, dtypes)
+        ],
+    ]
+    out_specs = [
+        tracing.ONNXKerasTensor(s, dt) for s, dt in zip(relaxed_shapes, dtypes)
+    ]
+    flat_res = tracing.emit_multi(
+        "Loop", loop_inputs, out_specs, outer_deps=outer_deps, body=body_sg
+    )
+    return tree.pack_sequence_as(init_struct, flat_res)
+
+
+def _code_referenced_names(code_obj):
+    names = set(code_obj.co_names)
+    for const in code_obj.co_consts:
+        if isinstance(const, types.CodeType):
+            names.update(_code_referenced_names(const))
+    return names
+
+
+def _callable_captures_symbolic(*fns):
+    stack = list(fns)
+    seen = set()
+    while stack and len(seen) < 2048:
+        obj = stack.pop()
+        obj_id = id(obj)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        if tracing.is_symbolic(obj):
+            return True
+        if (
+            obj is None
+            or isinstance(
+                obj,
+                (np.ndarray, np.generic, str, bytes, int, float, bool, type),
+            )
+            or inspect.ismodule(obj)
+        ):
+            continue
+        if isinstance(obj, (tuple, list, set, frozenset)):
+            stack.extend(obj)
+        elif isinstance(obj, dict):
+            stack.extend(obj.values())
+        elif isinstance(obj, functools.partial):
+            stack.append(obj.func)
+            stack.extend(obj.args)
+            if obj.keywords:
+                stack.extend(obj.keywords.values())
+        elif inspect.ismethod(obj):
+            stack.append(obj.__func__)
+            stack.append(obj.__self__)
+        elif inspect.isfunction(obj):
+            if obj.__closure__:
+                for cell in obj.__closure__:
+                    try:
+                        stack.append(cell.cell_contents)
+                    except ValueError:
+                        pass
+            if obj.__defaults__:
+                stack.extend(obj.__defaults__)
+            if obj.__kwdefaults__:
+                stack.extend(obj.__kwdefaults__.values())
+            gdict = obj.__globals__
+            for name in _code_referenced_names(obj.__code__):
+                if name in gdict:
+                    gval = gdict[name]
+                    if not inspect.ismodule(gval) and not isinstance(
+                        gval, type
+                    ):
+                        stack.append(gval)
+        elif hasattr(obj, "__dict__"):
+            stack.extend(vars(obj).values())
+    return False
+
+
+def while_loop(cond, body, loop_vars, maximum_iterations=None):
     is_seq = isinstance(loop_vars, (tuple, list))
-    cur = tuple(loop_vars) if is_seq else (loop_vars,)
-    cur = tree.map_structure(convert_to_tensor, cur)
-    while bool(cond(*cur)) and (
-        maximum_iterations is None or current_iter < int(maximum_iterations)
+    init_args = tuple(loop_vars) if is_seq else (loop_vars,)
+    init_tensors = tree.map_structure(
+        lambda v: v if tracing.is_symbolic(v) else convert_to_tensor(v),
+        init_args,
+    )
+
+    if (
+        tracing.in_tracing_scope()
+        or _has_symbolic_leaf(loop_vars, maximum_iterations)
+        or _callable_captures_symbolic(cond, body)
     ):
+        from . import numpy as numpy_ops
+
+        if maximum_iterations is None:
+            trip_count = tracing.constant(np.iinfo(np.int64).max, "int64")
+        else:
+            max_it = numpy_ops.reshape(
+                tracing.as_input(maximum_iterations, "int64"), ()
+            )
+            trip_count = numpy_ops.maximum(
+                tracing.constant(0, "int64"), max_it
+            )
+        with StatelessScope(), tracing.tracing_scope():
+            c0_raw = cond(*init_tensors)
+        c0 = numpy_ops.reshape(tracing.as_input(c0_raw, "bool"), ())
+
+        def _step(iter_ph, cond_ph, state_tuple):
+            del iter_ph, cond_ph
+            next_state = body(*state_tuple)
+            next_tuple = (
+                tuple(next_state)
+                if isinstance(next_state, (tuple, list)) and is_seq
+                else ((next_state,) if not is_seq else tuple(next_state))
+            )
+            c_next = cond(*next_tuple)
+            return c_next, next_tuple
+
+        res_tuple = _emit_loop(
+            trip_count, c0, init_tensors, _step, "while_loop_body"
+        )
+        if not is_seq:
+            return res_tuple[0]
+        return list(res_tuple) if isinstance(loop_vars, list) else res_tuple
+
+    current_iter = 0
+    cur = init_tensors
+    while (
+        maximum_iterations is None or current_iter < int(maximum_iterations)
+    ) and bool(cond(*cur)):
         cur = body(*cur)
-        if not isinstance(cur, (list, tuple)):
+        if not is_seq:
             cur = (cur,)
+        else:
+            cur = tuple(cur)
         cur = tuple(tree.map_structure(convert_to_tensor, cur))
         current_iter += 1
-    return cur if is_seq else cur[0]
+    if not is_seq:
+        return cur[0]
+    return list(cur) if isinstance(loop_vars, list) else cur
 
 
 def cond(pred, true_fn, false_fn):
     if tracing.is_symbolic(pred):
-        raise NotImplementedError(
-            "Symbolic `cond` is not implemented yet for the onnxruntime backend."
+        from . import numpy as numpy_ops
+
+        cond_b = numpy_ops.reshape(tracing.as_input(pred, "bool"), ())
+        t_start = tracing.current_node_uid()
+        with StatelessScope(), tracing.tracing_scope():
+            t_out = true_fn()
+        e_start = tracing.current_node_uid()
+        with StatelessScope(), tracing.tracing_scope():
+            e_out = false_fn()
+
+        if t_out is None and e_out is None:
+            return None
+        flat_t_raw = tree.flatten(t_out)
+        flat_e_raw = tree.flatten(e_out)
+        if len(flat_t_raw) != len(flat_e_raw):
+            raise ValueError(
+                "`true_fn` and `false_fn` in `cond` must return the same "
+                f"number of tensors, got {len(flat_t_raw)} vs "
+                f"{len(flat_e_raw)}."
+            )
+        if not flat_t_raw:
+            return t_out
+
+        # `_sorted_nodes` walks backward from each branch's own outputs with
+        # `uid >= branch.start_uid`, so casts attached to `tv0` stay isolated
+        # to `then_branch` and casts attached to `ev0` stay in `else_branch`.
+        flat_t, flat_e, out_specs = [], [], []
+        for tv_raw, ev_raw in zip(flat_t_raw, flat_e_raw):
+            tv0 = tv_raw if tracing.is_symbolic(tv_raw) else convert_to_tensor(tv_raw)
+            ev0 = ev_raw if tracing.is_symbolic(ev_raw) else convert_to_tensor(ev_raw)
+            if len(tv0.shape) != len(ev0.shape):
+                raise ValueError(
+                    "`true_fn` and `false_fn` in `cond` must return tensors "
+                    f"of equal rank, got {tv0.shape} and {ev0.shape}."
+                )
+            dt = numpy_ops._promote(tv0, ev0)
+            tv = tracing.as_input(tv0, dt)
+            ev = tracing.as_input(ev0, dt)
+            merged_shape = tuple(
+                d1 if d1 == d2 else None
+                for d1, d2 in zip(tv.shape, ev.shape)
+            )
+            flat_t.append(tv)
+            flat_e.append(ev)
+            out_specs.append(tracing.ONNXKerasTensor(merged_shape, dt))
+
+        then_sg = tracing.SubgraphSpec("cond_then", [], flat_t, t_start)
+        else_sg = tracing.SubgraphSpec("cond_else", [], flat_e, e_start)
+        outer_deps = tracing.collect_subgraph_outer_deps(then_sg, else_sg)
+        flat_res = tracing.emit_multi(
+            "If",
+            [cond_b],
+            out_specs,
+            outer_deps=outer_deps,
+            then_branch=then_sg,
+            else_branch=else_sg,
         )
+        return tree.pack_sequence_as(t_out, flat_res)
     return true_fn() if bool(pred) else false_fn()
 
 
@@ -335,7 +613,7 @@ def compute_output_spec(fn, *args, **kwargs):
     its traced path, and the resulting tensors are turned back into
     `KerasTensor`s.
     """
-    with StatelessScope(), SymbolicScope():
+    with StatelessScope(), SymbolicScope(), tracing.tracing_scope():
 
         def to_placeholder(x):
             if isinstance(x, KerasTensor):
@@ -389,11 +667,30 @@ def unstack(x, num=None, axis=0):
 
 
 def fori_loop(lower, upper, body_fun, init_val):
-    if tracing.any_symbolic(lower, upper) or any(
-        tracing.is_symbolic(v) for v in tree.flatten(init_val)
+    if (
+        tracing.in_tracing_scope()
+        or _has_symbolic_leaf(lower, upper, init_val)
+        or _callable_captures_symbolic(body_fun)
     ):
-        raise NotImplementedError(
-            "Symbolic `fori_loop` is not implemented yet for the onnxruntime backend."
+        from . import numpy as numpy_ops
+
+        init_tensors = tree.map_structure(
+            lambda v: v if tracing.is_symbolic(v) else convert_to_tensor(v),
+            init_val,
+        )
+        lo = numpy_ops.reshape(tracing.as_input(lower, "int64"), ())
+        hi = numpy_ops.reshape(tracing.as_input(upper, "int64"), ())
+        trip_count = numpy_ops.maximum(
+            tracing.constant(0, "int64"), numpy_ops.subtract(hi, lo)
+        )
+        c0 = numpy_ops.greater(trip_count, tracing.constant(0, "int64"))
+
+        def _step(iter_ph, cond_ph, state_val):
+            i_val = cast(numpy_ops.add(lo, iter_ph), "int32")
+            return cond_ph, body_fun(i_val, state_val)
+
+        return _emit_loop(
+            trip_count, c0, init_tensors, _step, "fori_loop_body"
         )
     val = init_val
     for i in range(int(lower), int(upper)):

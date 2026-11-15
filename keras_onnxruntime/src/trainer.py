@@ -12,6 +12,7 @@ from keras.src.utils.python_utils import pythonify_logs
 
 from .compiler import build_session
 from .compiler import placeholder
+from .compiler import run_session
 from .core import convert_to_numpy
 from .core import is_tensor
 from .variable import assignment_count
@@ -53,7 +54,7 @@ class Trainer(BaseTrainer):
         * The layers: adding or removing one changes the graph.
         * The weights: they are constants in the graph.
         """
-        specs = [(a.dtype.str, a.ndim, a.shape[1:]) for a in arrays]
+        specs = [(standardize_dtype(a.dtype), a.ndim, a.shape[1:]) for a in arrays]
         inputs = tree.pack_sequence_as(x, specs)
         layers = tuple(
             id(layer) for layer in self._flatten_layers(include_self=False)
@@ -62,15 +63,18 @@ class Trainer(BaseTrainer):
 
     def _build_ort_session(self, x, arrays):
         """Traces the model by calling it once on placeholders."""
+        from .compiler.tensor import tracing_scope
+
         placeholders = [
             placeholder((None,) + a.shape[1:] if a.ndim else (), a.dtype)
             for a in arrays
         ]
         inputs = tree.pack_sequence_as(x, placeholders)
-        if self._call_has_training_arg:
-            outputs = self(inputs, training=False)
-        else:
-            outputs = self(inputs)
+        with tracing_scope():
+            if self._call_has_training_arg:
+                outputs = self(inputs, training=False)
+            else:
+                outputs = self(inputs)
         flat_outputs = tree.flatten(outputs)
         # A model may return `None` for some outputs; those are not part of
         # the graph and are put back when the results are packed.
@@ -81,7 +85,7 @@ class Trainer(BaseTrainer):
             placeholders,
             [output for output in flat_outputs if output is not None],
         )
-        self._ort_output_structure = outputs
+        self._ort_output_structure = tree.map_structure(lambda _: None, outputs)
         # Read after tracing: building the model creates and assigns weights.
         self._ort_cache_key = self._ort_signature(x, arrays)
 
@@ -102,7 +106,7 @@ class Trainer(BaseTrainer):
         ):
             self._build_ort_session(x, arrays)
         results = iter(
-            self._ort_session.run(None, dict(zip(self._ort_input_names, arrays)))
+            run_session(self._ort_session, self._ort_input_names, arrays)
         )
         flat_outputs = [
             next(results) if present else None

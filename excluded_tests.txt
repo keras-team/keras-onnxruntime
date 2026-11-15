@@ -75,16 +75,6 @@ keras/src/layers/preprocessing/discretization_test.py::DiscretizationTest::test_
 keras/src/layers/preprocessing/discretization_test.py::DiscretizationTest::test_symbolic_tensor_output_shape_multi_hot_mode
 keras/src/layers/preprocessing/discretization_test.py::DiscretizationTest::test_symbolic_tensor_output_shape_one_hot_mode
 keras/src/layers/preprocessing/discretization_test.py::DiscretizationTest::test_tf_data_compatibility
-keras/src/layers/preprocessing/feature_space_test.py::FeatureSpaceTest::test_adapt_with_dict
-keras/src/layers/preprocessing/feature_space_test.py::FeatureSpaceTest::test_advanced_usage
-keras/src/layers/preprocessing/feature_space_test.py::FeatureSpaceTest::test_basic_usage
-keras/src/layers/preprocessing/feature_space_test.py::FeatureSpaceTest::test_basic_usage_no_strings
-keras/src/layers/preprocessing/feature_space_test.py::FeatureSpaceTest::test_manual_kpl
-keras/src/layers/preprocessing/feature_space_test.py::FeatureSpaceTest::test_no_adapt
-keras/src/layers/preprocessing/feature_space_test.py::FeatureSpaceTest::test_output_mode_dict
-keras/src/layers/preprocessing/feature_space_test.py::FeatureSpaceTest::test_output_mode_dict_no_strings
-keras/src/layers/preprocessing/feature_space_test.py::FeatureSpaceTest::test_output_mode_dict_of_ints
-keras/src/layers/preprocessing/feature_space_test.py::FeatureSpaceTest::test_output_mode_dict_of_ints_no_strings
 keras/src/layers/preprocessing/feature_space_test.py::FeatureSpaceTest::test_saving
 keras/src/layers/preprocessing/hashing_test.py::HashingTest::test_hash_dense_input_farmhash
 keras/src/layers/preprocessing/hashing_test.py::HashingTest::test_hash_dense_input_mask_value_farmhash
@@ -378,20 +368,6 @@ keras/src/ops/core_test.py::CoreOpsCorrectnessTest::test_scan
 keras/src/ops/core_test.py::CoreOpsCorrectnessTest::test_switch
 keras/src/ops/core_test.py::CoreOpsCorrectnessTest::test_vectorized_map
 keras/src/ops/core_test.py::CoreOpsGradUnsupportedTest::test_grad_raises
-keras/src/ops/core_test.py::WhileLoopCaptureTest::test_while_loop_body_closes_over_outer_tensor
-keras/src/ops/image_test.py::ExtractPatches3DTest::test_extract_patches_3d_basic_bfloat16_channels_first
-keras/src/ops/image_test.py::ExtractPatches3DTest::test_extract_patches_3d_basic_bfloat16_channels_last
-keras/src/ops/image_test.py::ExtractPatches3DTest::test_extract_patches_3d_int_size_bfloat16
-keras/src/ops/image_test.py::ExtractPatches3DTest::test_extract_patches_3d_no_stride_provided_bfloat16
-keras/src/ops/image_test.py::ExtractPatches3DTest::test_extract_patches_3d_non_cubic_bfloat16_channels_first
-keras/src/ops/image_test.py::ExtractPatches3DTest::test_extract_patches_3d_non_cubic_bfloat16_channels_last
-keras/src/ops/image_test.py::ExtractPatches3DTest::test_extract_patches_3d_overlapping_bfloat16
-keras/src/ops/image_test.py::ExtractPatches3DTest::test_extract_patches_3d_same_padding_bfloat16
-keras/src/ops/image_test.py::ExtractPatches3DTest::test_extract_patches_3d_unbatched_bfloat16
-keras/src/ops/image_test.py::ExtractPatches3DTest::test_extract_patches_3d_valid_padding_bfloat16
-keras/src/ops/image_test.py::ExtractPatches3DTest::test_extract_patches_3d_value_check_bfloat16
-keras/src/ops/image_test.py::ExtractPatches3DTest::test_extract_patches_3d_with_dilation_bfloat16_channels_first
-keras/src/ops/image_test.py::ExtractPatches3DTest::test_extract_patches_3d_with_dilation_bfloat16_channels_last
 keras/src/ops/image_test.py::ImageOpsBehaviorTests::test_affine_transform_invalid_images_rank
 keras/src/ops/image_test.py::ImageOpsBehaviorTests::test_affine_transform_invalid_transform_rank
 keras/src/ops/image_test.py::ImageOpsBehaviorTests::test_affine_transform_invalid_transform_shape
@@ -578,7 +554,6 @@ keras/src/ops/image_test.py::ImageOpsDtypeTest::test_affine_transform_float32
 keras/src/ops/image_test.py::ImageOpsDtypeTest::test_elastic_transform_bfloat16
 keras/src/ops/image_test.py::ImageOpsDtypeTest::test_elastic_transform_float16
 keras/src/ops/image_test.py::ImageOpsDtypeTest::test_elastic_transform_float32
-keras/src/ops/image_test.py::ImageOpsDtypeTest::test_extract_patches_bfloat16
 keras/src/ops/image_test.py::ImageOpsDtypeTest::test_gaussian_blur_bfloat16
 keras/src/ops/image_test.py::ImageOpsDtypeTest::test_gaussian_blur_float16
 keras/src/ops/image_test.py::ImageOpsDtypeTest::test_gaussian_blur_float32
@@ -591,7 +566,6 @@ keras/src/ops/image_test.py::ImageOpsDtypeTest::test_map_coordinates_float32
 keras/src/ops/image_test.py::ImageOpsDtypeTest::test_perspective_transform_bfloat16
 keras/src/ops/image_test.py::ImageOpsDtypeTest::test_perspective_transform_float16
 keras/src/ops/image_test.py::ImageOpsDtypeTest::test_perspective_transform_float32
-keras/src/ops/image_test.py::ImageOpsDtypeTest::test_resize_bfloat16
 keras/src/ops/image_test.py::ImageOpsDtypeTest::test_rgb_to_hsv_bfloat16
 keras/src/ops/image_test.py::ImageOpsDtypeTest::test_rgb_to_hsv_float16
 keras/src/ops/image_test.py::ImageOpsDtypeTest::test_rgb_to_hsv_float32
@@ -644,7 +618,6 @@ keras/src/ops/math_test.py::MathDtypeTest::test_cdist_('uint8', 'int32')
 keras/src/ops/math_test.py::MathDtypeTest::test_cdist_('uint8', 'int8')
 keras/src/ops/math_test.py::MathDtypeTest::test_cdist_('uint8', 'uint16')
 keras/src/ops/math_test.py::MathDtypeTest::test_cdist_('uint8', 'uint32')
-keras/src/ops/math_test.py::MathDtypeTest::test_erf_bfloat16
 keras/src/ops/math_test.py::MathDtypeTest::test_erfc_bfloat16
 keras/src/ops/math_test.py::MathDtypeTest::test_erfc_float16
 keras/src/ops/math_test.py::MathDtypeTest::test_erfc_float32
@@ -687,13 +660,9 @@ keras/src/ops/math_test.py::MathDtypeTest::test_gammainc_('uint8', 'int32')
 keras/src/ops/math_test.py::MathDtypeTest::test_gammainc_('uint8', 'int8')
 keras/src/ops/math_test.py::MathDtypeTest::test_gammainc_('uint8', 'uint16')
 keras/src/ops/math_test.py::MathDtypeTest::test_gammainc_('uint8', 'uint32')
-keras/src/ops/math_test.py::MathDtypeTest::test_lgamma_backend_agnostic_bfloat16
-keras/src/ops/math_test.py::MathDtypeTest::test_lgamma_backend_agnostic_float16
-keras/src/ops/math_test.py::MathDtypeTest::test_lgamma_backend_agnostic_float32
 keras/src/ops/math_test.py::MathDtypeTest::test_lgamma_backend_specific_bfloat16
 keras/src/ops/math_test.py::MathDtypeTest::test_lgamma_backend_specific_float16
 keras/src/ops/math_test.py::MathDtypeTest::test_lgamma_backend_specific_float32
-keras/src/ops/math_test.py::MathDtypeTest::test_rsqrt_bfloat16
 keras/src/ops/math_test.py::MathOpsCorrectnessTest::test_cdist_basic
 keras/src/ops/math_test.py::MathOpsCorrectnessTest::test_cdist_invalid_last_dim
 keras/src/ops/math_test.py::MathOpsCorrectnessTest::test_erf_operation_basic
@@ -722,11 +691,8 @@ keras/src/ops/math_test.py::MathOpsCorrectnessTest::test_istft5
 keras/src/ops/math_test.py::MathOpsCorrectnessTest::test_istft6
 keras/src/ops/math_test.py::MathOpsCorrectnessTest::test_istft7
 keras/src/ops/math_test.py::MathOpsCorrectnessTest::test_istft8
-keras/src/ops/math_test.py::MathOpsCorrectnessTest::test_lgamma_operation_basic_backend_agnostic
 keras/src/ops/math_test.py::MathOpsCorrectnessTest::test_lgamma_operation_basic_backend_specific
-keras/src/ops/math_test.py::MathOpsCorrectnessTest::test_lgamma_operation_dtype_backend_agnostic
 keras/src/ops/math_test.py::MathOpsCorrectnessTest::test_lgamma_operation_dtype_backend_specific
-keras/src/ops/math_test.py::MathOpsCorrectnessTest::test_lgamma_operation_edge_cases_backend_agnostic
 keras/src/ops/math_test.py::MathOpsCorrectnessTest::test_lgamma_operation_edge_cases_backend_specific
 keras/src/ops/math_test.py::MathOpsCorrectnessTest::test_logdet
 keras/src/ops/math_test.py::MathOpsCorrectnessTest::test_rfft0
@@ -1776,17 +1742,6 @@ keras/src/ops/numpy_test.py::NumpyDtypeTest::test_exp2_backend_specific_none
 keras/src/ops/numpy_test.py::NumpyDtypeTest::test_exp2_backend_specific_uint16
 keras/src/ops/numpy_test.py::NumpyDtypeTest::test_exp2_backend_specific_uint32
 keras/src/ops/numpy_test.py::NumpyDtypeTest::test_exp2_backend_specific_uint8
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_expm1_bfloat16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_expm1_bool
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_expm1_float16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_expm1_float32
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_expm1_int16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_expm1_int32
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_expm1_int8
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_expm1_none
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_expm1_uint16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_expm1_uint32
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_expm1_uint8
 keras/src/ops/numpy_test.py::NumpyDtypeTest::test_fabs_backend_specific_bfloat16
 keras/src/ops/numpy_test.py::NumpyDtypeTest::test_fabs_backend_specific_bool
 keras/src/ops/numpy_test.py::NumpyDtypeTest::test_fabs_backend_specific_float16
@@ -2481,39 +2436,6 @@ keras/src/ops/numpy_test.py::NumpyDtypeTest::test_ldexp_(none, 'int8')
 keras/src/ops/numpy_test.py::NumpyDtypeTest::test_ldexp_(none, 'uint16')
 keras/src/ops/numpy_test.py::NumpyDtypeTest::test_ldexp_(none, 'uint32')
 keras/src/ops/numpy_test.py::NumpyDtypeTest::test_ldexp_(none, 'uint8')
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log10_bfloat16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log10_bool
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log10_float16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log10_float32
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log10_int16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log10_int32
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log10_int8
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log10_none
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log10_uint16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log10_uint32
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log10_uint8
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log1p_bfloat16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log1p_bool
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log1p_float16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log1p_float32
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log1p_int16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log1p_int32
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log1p_int8
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log1p_none
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log1p_uint16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log1p_uint32
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log1p_uint8
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log2_bfloat16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log2_bool
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log2_float16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log2_float32
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log2_int16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log2_int32
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log2_int8
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log2_none
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log2_uint16
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log2_uint32
-keras/src/ops/numpy_test.py::NumpyDtypeTest::test_log2_uint8
 keras/src/ops/numpy_test.py::NumpyDtypeTest::test_logaddexp2_('bfloat16', 'bool')
 keras/src/ops/numpy_test.py::NumpyDtypeTest::test_logaddexp2_('bfloat16', none)
 keras/src/ops/numpy_test.py::NumpyDtypeTest::test_logaddexp2_('bool', none)
@@ -3195,7 +3117,6 @@ keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_diagflat_back
 keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_diagonal
 keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_diff
 keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_exp2_backend_specific
-keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_expm1
 keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_fabs_backend_specific
 keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_fliplr_backend_specific
 keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_flipud_backend_specific
@@ -3209,9 +3130,6 @@ keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_isneginf
 keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_isposinf
 keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_kaiser
 keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_kaiser_length_1
-keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_log10
-keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_log1p
-keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_log2
 keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_logaddexp
 keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_logaddexp2
 keras/src/ops/numpy_test.py::NumpyOneInputOpsCorrectnessTest::test_median
@@ -3302,10 +3220,6 @@ keras/src/random/random_test.py::RandomCorrectnessTest::test_beta2
 keras/src/random/random_test.py::RandomCorrectnessTest::test_binomial0
 keras/src/random/random_test.py::RandomCorrectnessTest::test_binomial1
 keras/src/random/random_test.py::RandomCorrectnessTest::test_binomial2
-keras/src/random/random_test.py::RandomCorrectnessTest::test_categorical0
-keras/src/random/random_test.py::RandomCorrectnessTest::test_categorical1
-keras/src/random/random_test.py::RandomCorrectnessTest::test_categorical2
-keras/src/random/random_test.py::RandomCorrectnessTest::test_categorical3
 keras/src/random/random_test.py::RandomCorrectnessTest::test_gamma0
 keras/src/random/random_test.py::RandomCorrectnessTest::test_gamma1
 keras/src/random/random_test.py::RandomCorrectnessTest::test_gamma2
@@ -3316,24 +3230,16 @@ keras/src/random/random_test.py::RandomDTypeTest::test_beta_float32
 keras/src/random/random_test.py::RandomDTypeTest::test_binomial_bfloat16
 keras/src/random/random_test.py::RandomDTypeTest::test_binomial_float16
 keras/src/random/random_test.py::RandomDTypeTest::test_binomial_float32
-keras/src/random/random_test.py::RandomDTypeTest::test_categorical_int16
-keras/src/random/random_test.py::RandomDTypeTest::test_categorical_int32
-keras/src/random/random_test.py::RandomDTypeTest::test_categorical_int8
-keras/src/random/random_test.py::RandomDTypeTest::test_categorical_uint16
-keras/src/random/random_test.py::RandomDTypeTest::test_categorical_uint32
-keras/src/random/random_test.py::RandomDTypeTest::test_categorical_uint8
 keras/src/random/random_test.py::RandomDTypeTest::test_gamma_bfloat16
 keras/src/random/random_test.py::RandomDTypeTest::test_gamma_float16
 keras/src/random/random_test.py::RandomDTypeTest::test_gamma_float32
 keras/src/random/seed_generator_test.py::SeedGeneratorTest::test_draw_seed_from_large_integer
-keras/src/saving/saving_api_test.py::LoadModelTests::test_basic_load_bfloat16
 keras/src/trainers/compile_utils_test.py::TestCompileLoss::test_single_output_case_with_crossentropy_loss
 keras/src/trainers/trainer_test.py::TestTrainer::test_evaluate_fixed_batch_dim_graph_matches_eager
 keras/src/trainers/trainer_test.py::TestTrainer::test_evaluate_flow_eager
 keras/src/trainers/trainer_test.py::TestTrainer::test_evaluate_flow_graph_fn
 keras/src/trainers/trainer_test.py::TestTrainer::test_evaluate_flow_jit
 keras/src/trainers/trainer_test.py::TestTrainer::test_evaluate_without_compile_raises
-keras/src/trainers/trainer_test.py::TestTrainer::test_functional_layer_training_overrides_model_training_argument
 keras/src/trainers/trainer_test.py::TestTrainer::test_on_batch_methods_without_training_eager
 keras/src/trainers/trainer_test.py::TestTrainer::test_on_batch_methods_without_training_graph_fn
 keras/src/trainers/trainer_test.py::TestTrainer::test_on_batch_methods_without_training_jit

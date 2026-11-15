@@ -263,9 +263,13 @@ def gelu(x, approximate=True):
         cubed = (x_t * x_t * x_t).astype(x_t.dtype, copy=False)
         return x_t * half * (one + np.tanh(c * (x_t + k * cubed)))
     inv_sqrt2 = np.array(1.0 / np.sqrt(2.0), dtype=x_t.dtype)
-    erf_val = scipy.special.erf(x_t.astype(np.float32) * float(inv_sqrt2)).astype(
-        x_t.dtype
-    ) if x_t.dtype == np.float16 else scipy.special.erf(x_t * inv_sqrt2).astype(x_t.dtype)
+    erf_val = (
+        scipy.special.erf(x_t.astype(np.float32) * float(inv_sqrt2)).astype(
+            x_t.dtype
+        )
+        if standardize_dtype(x_t.dtype) in ("float16", "bfloat16")
+        else scipy.special.erf(x_t * inv_sqrt2).astype(x_t.dtype)
+    )
     return x_t * half * (one + erf_val)
 
 
@@ -485,7 +489,11 @@ def _eager_conv_nc(x_nc, w_oik, strides, pads_begin, pads_end, dilations, groups
     win = win[tuple(slices)]
 
     orig_dtype = x_nc.dtype
-    work_dtype = np.float32 if orig_dtype == np.float16 else orig_dtype
+    work_dtype = (
+        np.float32
+        if standardize_dtype(orig_dtype) in ("float16", "bfloat16")
+        else orig_dtype
+    )
     c_per_g = c_in // groups
     o_per_g = c_out // groups
     win_g = win.reshape(
@@ -928,7 +936,9 @@ def _pool(inputs, pool_size, strides, padding, data_format, mode):
                 auto_pad="VALID",
             )
         else:
-            work_dtype = "float32" if x_dtype == "float16" else x_dtype
+            work_dtype = (
+                "float32" if x_dtype in ("float16", "bfloat16") else x_dtype
+            )
             x_work = core.cast(x_nc, work_dtype) if work_dtype != x_dtype else x_nc
             x_pad = _pad_dynamic_same(
                 x_work, pool_t, strides_t, (1,) * n_spatial
@@ -975,7 +985,7 @@ def _pool(inputs, pool_size, strides, padding, data_format, mode):
     if mode == "max":
         fill = (
             -np.inf
-            if np.issubdtype(x_nc.dtype, np.floating)
+            if is_float_dtype(standardize_dtype(x_nc.dtype))
             else np.iinfo(x_nc.dtype).min
         )
         if any(pb) or any(pe):
@@ -988,7 +998,11 @@ def _pool(inputs, pool_size, strides, padding, data_format, mode):
         ]
         y_nc = np.max(win, axis=win_axes)
     else:
-        work_dtype = np.float32 if x_nc.dtype == np.float16 else x_nc.dtype
+        work_dtype = (
+            np.float32
+            if standardize_dtype(x_nc.dtype) in ("float16", "bfloat16")
+            else x_nc.dtype
+        )
         x_work = x_nc.astype(work_dtype, copy=False)
         if any(pb) or any(pe):
             pad_spec = [(0, 0), (0, 0)] + list(zip(pb, pe))
@@ -1031,11 +1045,11 @@ def moments(x, axes, keepdims=False, synchronized=False):
     mean_out, var_out, res_dtype, work_dtype = numpy_ops._mean_and_var(
         x, axis=axes, keepdims=keepdims
     )
-    if res_dtype == "float16":
-        f16_min = float(np.finfo(np.float16).min)
-        f16_max = float(np.finfo(np.float16).max)
-        mean_out = core.cast(numpy_ops.clip(mean_out, f16_min, f16_max), "float16")
-        var_out = core.cast(numpy_ops.clip(var_out, f16_min, f16_max), "float16")
+    if res_dtype in ("float16", "bfloat16"):
+        finfo = numpy_ops._float_finfo(res_dtype)
+        lo, hi = float(finfo.min), float(finfo.max)
+        mean_out = core.cast(numpy_ops.clip(mean_out, lo, hi), res_dtype)
+        var_out = core.cast(numpy_ops.clip(var_out, lo, hi), res_dtype)
     elif res_dtype != work_dtype:
         mean_out = core.cast(mean_out, res_dtype)
         var_out = core.cast(var_out, res_dtype)
@@ -1351,7 +1365,9 @@ def dot_product_attention(
     out_dtype = numpy_ops._promote(q, k, v)
     if not is_float_dtype(out_dtype):
         out_dtype = dtypes.promote_to_float_dtype(out_dtype)
-    logits_dtype = "float32" if out_dtype == "float16" else out_dtype
+    logits_dtype = (
+        "float32" if out_dtype in ("float16", "bfloat16") else out_dtype
+    )
 
     q_f = core.cast(q, logits_dtype)
     k_f = core.cast(k, logits_dtype)

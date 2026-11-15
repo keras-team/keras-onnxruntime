@@ -6,6 +6,7 @@ from keras import tree
 
 from keras_onnxruntime.src.compiler import build_model
 from keras_onnxruntime.src.compiler import placeholder
+from keras_onnxruntime.src.compiler import run_session
 
 
 def run_graph(inputs, outputs, arrays):
@@ -17,8 +18,7 @@ def run_graph(inputs, outputs, arrays):
     """
     model, input_names = build_model(inputs, tree.flatten(outputs))
     session = ort.InferenceSession(model.SerializeToString())
-    feeds = {name: np.asarray(a) for name, a in zip(input_names, arrays)}
-    return session.run(None, feeds), model
+    return run_session(session, input_names, [np.asarray(a) for a in arrays]), model
 
 
 def run_traced(fn, *arrays):
