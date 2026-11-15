@@ -269,86 +269,137 @@ class ONNXKerasTensor:
         return _getitem_symbolic(self, key)
 
 
-def _getitem_symbolic(x, key):
-    """Lowers Python indexing (`int`, `slice`, `...`, `None`) to ONNX ops."""
-    import builtins
-
-    if is_symbolic(key):
-        if key.dtype == "bool":
-            raise NotImplementedError(
-                "Boolean tensor indexing is not implemented yet for the "
-                "onnxruntime backend."
-            )
-        if "int" not in key.dtype:
+def _static_broadcast_shape(shapes):
+    if not shapes:
+        return ()
+    max_ndim = max(len(s) for s in shapes)
+    padded = [(1,) * (max_ndim - len(s)) + tuple(s) for s in shapes]
+    out = []
+    for dims in zip(*padded):
+        known = [d for d in dims if d is not None]
+        non_unit = {d for d in known if d != 1}
+        if len(non_unit) > 1:
             raise ValueError(
-                f"Index tensor must have an integer dtype, got {key.dtype}."
+                f"Index shapes {shapes} could not be broadcast together."
             )
-        if x.ndim == 0:
-            raise ValueError("Cannot index a 0-D tensor.")
-        spec = ONNXKerasTensor(key.shape + x.shape[1:], x.dtype)
-        return emit("Gather", [x, as_input(key, "int64")], spec, axis=0)
+        if len(non_unit) == 1:
+            out.append(next(iter(non_unit)))
+        elif any(d is None for d in dims):
+            out.append(None)
+        else:
+            out.append(1)
+    return tuple(out)
+
+
+def _broadcast_int64_indices(idx_items):
+    tensors = [as_input(idx, "int64") for idx in idx_items]
+    b_shape = _static_broadcast_shape([t.shape for t in tensors])
+    if not any(is_symbolic(t) for t in tensors):
+        b_arrs = np.broadcast_arrays(*tensors)
+        return [np.asarray(a, dtype="int64") for a in b_arrs], b_shape
+    if len(b_shape) == 0:
+        return tensors, ()
+    zero_scalar = constant(0, "int64")
+    zero_bcast = emit(
+        "Mul", [tensors[0], zero_scalar], ONNXKerasTensor(tensors[0].shape, "int64")
+    )
+    for t in tensors[1:]:
+        cur_sh = _static_broadcast_shape([zero_bcast.shape, t.shape])
+        t_zero = emit("Mul", [t, zero_scalar], ONNXKerasTensor(t.shape, "int64"))
+        zero_bcast = emit(
+            "Add", [zero_bcast, t_zero], ONNXKerasTensor(cur_sh, "int64")
+        )
+    out_tensors = []
+    for t in tensors:
+        if t.shape == b_shape and None not in b_shape:
+            out_tensors.append(t)
+        else:
+            out_tensors.append(
+                emit("Add", [t, zero_bcast], ONNXKerasTensor(b_shape, "int64"))
+            )
+    return out_tensors, b_shape
+
+
+class _SymBoolMask2DPlus:
+    __slots__ = ("nz", "rank")
+
+    def __init__(self, nz, rank):
+        self.nz = nz
+        self.rank = rank
+
+
+def _getitem_symbolic(x, key):
+    """Lowers Python indexing (`int`, `slice`, `...`, `None`, fancy, bool) to ONNX ops."""
+    import builtins
 
     if not is_symbolic(key) and hasattr(key, "numpy"):
         key = np.asarray(key)
-    if isinstance(key, (list, np.ndarray)):
-        arr = np.asarray(key)
-        if arr.dtype == np.bool_:
-            raise NotImplementedError(
-                "Boolean indexing is not implemented yet for the "
-                "onnxruntime backend."
-            )
-        if arr.ndim >= 1:
-            raise NotImplementedError(
-                "Fancy sequence/array indexing is not implemented yet for "
-                "the onnxruntime backend."
-            )
-        if np.issubdtype(arr.dtype, np.integer):
-            key = int(arr)
-
     raw_items = list(key) if isinstance(key, tuple) else [key]
-    items = []
-    spec_items = []
+    if not raw_items:
+        return x
+
+    # Pre-classify raw items so Ellipsis and 0-D boolean masks expand cleanly.
+    parsed = []
+    has_fancy_or_bool = False
     has_symbolic_scalar = False
+    has_0d_bool = False
     for sub in raw_items:
         if not is_symbolic(sub) and hasattr(sub, "numpy"):
             sub = np.asarray(sub)
-        if isinstance(sub, (bool, np.bool_)):
-            raise NotImplementedError(
-                "Boolean indexing is not implemented yet for the "
-                "onnxruntime backend."
-            )
-        if isinstance(sub, (list, np.ndarray)):
-            arr = np.asarray(sub)
-            if arr.dtype == np.bool_:
-                raise NotImplementedError(
-                    "Boolean indexing is not implemented yet for the "
-                    "onnxruntime backend."
-                )
-            if arr.ndim >= 1:
-                raise NotImplementedError(
-                    "Fancy sequence/array indexing is not implemented yet for "
-                    "the onnxruntime backend."
-                )
-            if np.issubdtype(arr.dtype, np.integer):
-                sub = int(arr)
-        elif isinstance(sub, np.integer):
-            sub = int(sub)
-
         if sub is Ellipsis or sub is None:
-            items.append(sub)
-            spec_items.append(sub)
+            parsed.append(("meta", sub))
+        elif isinstance(sub, (bool, np.bool_)):
+            has_fancy_or_bool = True
+            has_0d_bool = True
+            parsed.append(("bool0d", bool(sub)))
+        elif isinstance(sub, np.integer):
+            parsed.append(("int_scalar", int(sub)))
         elif isinstance(sub, int):
-            items.append(sub)
-            spec_items.append(sub)
-        elif is_symbolic(sub):
-            if sub.ndim != 0 or "int" not in sub.dtype:
-                raise NotImplementedError(
-                    "Multi-axis indexing only supports 0-D integer symbolic "
-                    "indices in the onnxruntime backend."
+            parsed.append(("int_scalar", sub))
+        elif isinstance(sub, (list, tuple, np.ndarray)):
+            arr = (
+                np.empty((0,), dtype="int64")
+                if isinstance(sub, (list, tuple)) and len(sub) == 0
+                else np.asarray(sub)
+            )
+            if arr.dtype == np.bool_:
+                has_fancy_or_bool = True
+                if arr.ndim == 0:
+                    has_0d_bool = True
+                    parsed.append(("bool0d", bool(arr)))
+                else:
+                    parsed.append(("bool_nd", arr))
+            elif np.issubdtype(arr.dtype, np.integer):
+                if arr.ndim == 0:
+                    parsed.append(("int_scalar", int(arr)))
+                else:
+                    has_fancy_or_bool = True
+                    parsed.append(("int_nd", arr.astype("int64", copy=False)))
+            else:
+                raise ValueError(
+                    "Index sequence/array must have an integer or boolean "
+                    f"dtype, got {arr.dtype}."
                 )
-            has_symbolic_scalar = True
-            items.append(sub)
-            spec_items.append(0)
+        elif is_symbolic(sub):
+            if sub.dtype == "bool":
+                has_fancy_or_bool = True
+                if sub.ndim == 0:
+                    has_0d_bool = True
+                    parsed.append(("bool0d", sub))
+                else:
+                    parsed.append(("bool_nd", sub))
+            elif "int" in sub.dtype:
+                if sub.ndim == 0:
+                    has_symbolic_scalar = True
+                    parsed.append(("int_sym0d", sub))
+                else:
+                    has_fancy_or_bool = True
+                    parsed.append(("int_nd", sub))
+            else:
+                raise ValueError(
+                    "Index tensor must have an integer or boolean dtype, "
+                    f"got {sub.dtype}."
+                )
         elif isinstance(sub, builtins.slice):
             if is_symbolic(sub.step):
                 raise NotImplementedError(
@@ -378,48 +429,252 @@ def _getitem_symbolic(x, key):
                 has_symbolic_scalar = True
             else:
                 stop = None if sub.stop is None else int(sub.stop)
-            norm_slice = builtins.slice(start, stop, step)
-            items.append(norm_slice)
-            spec_items.append(
-                builtins.slice(
-                    0 if is_symbolic(start) else start,
-                    None if is_symbolic(stop) else stop,
-                    step,
-                )
-            )
+            parsed.append(("slice", builtins.slice(start, stop, step)))
         else:
             raise ValueError(f"Unsupported key type for array slice: `{key}`")
 
-    if not has_symbolic_scalar:
-        spec = keras_spec("numpy", "GetItem", x, tuple(spec_items))
-    else:
-        spec = None
-
-    num_ellipses = sum(1 for item in items if item is Ellipsis)
+    num_ellipses = sum(
+        1 for kind, val in parsed if kind == "meta" and val is Ellipsis
+    )
     if num_ellipses > 1:
         raise ValueError(f"Slice should only have one ellipsis. Received: `{key}`")
-    consumed = sum(1 for item in items if item is not Ellipsis and item is not None)
+
+    def _axes_consumed(kind, val):
+        if kind == "meta" or kind == "bool0d":
+            return 0
+        if kind == "bool_nd":
+            return val.ndim
+        return 1
+
+    consumed = sum(_axes_consumed(k, v) for k, v in parsed)
     if consumed > x.ndim:
+        if x.ndim == 0:
+            raise ValueError("Cannot index a 0-D tensor.")
         raise ValueError(
             f"Array has shape {x.shape} but slice has too many indices: `{key}`"
         )
-    if num_ellipses == 1:
-        pos = next(i for i, item in enumerate(items) if item is Ellipsis)
-        fill = [builtins.slice(None, None, 1)] * (x.ndim - consumed)
-        expanded = items[:pos] + fill + items[pos + 1 :]
-    else:
-        expanded = items + [builtins.slice(None, None, 1)] * (x.ndim - consumed)
 
-    # 1) Slice all non-trivial slice axes in one ONNX `Slice` node.
-    slice_axes, slice_starts, slice_ends, slice_steps = [], [], [], []
-    sliced_shape = list(x.shape)
-    gather_axes = []
+    full_slice = ("slice", builtins.slice(None, None, 1))
+    if num_ellipses == 1:
+        pos = next(
+            i
+            for i, (k, v) in enumerate(parsed)
+            if k == "meta" and v is Ellipsis
+        )
+        parsed = (
+            parsed[:pos]
+            + [full_slice] * (x.ndim - consumed)
+            + parsed[pos + 1 :]
+        )
+    else:
+        parsed = parsed + [full_slice] * (x.ndim - consumed)
+
+    # Fast path: basic slicing + 0-D scalar gathers + newaxis (zero extra nodes).
+    if not has_fancy_or_bool:
+        items = [v for _, v in parsed]
+        if not has_symbolic_scalar:
+            spec_items = [
+                0 if is_symbolic(v) else v for v in items
+            ]
+            spec = keras_spec("numpy", "GetItem", x, tuple(spec_items))
+        else:
+            spec = None
+
+        slice_axes, slice_starts, slice_ends, slice_steps = [], [], [], []
+        sliced_shape = list(x.shape)
+        gather_axes = []
+        in_ax = 0
+        for item in items:
+            if item is None:
+                continue
+            if isinstance(item, builtins.slice):
+                dim = x.shape[in_ax]
+                if not (
+                    item.start is None and item.stop is None and item.step == 1
+                ):
+                    slice_axes.append(in_ax)
+                    slice_starts.append(item.start)
+                    slice_ends.append(item.stop)
+                    slice_steps.append(item.step)
+                    if is_symbolic(item.start) or is_symbolic(item.stop):
+                        sliced_shape[in_ax] = None
+                    elif dim is not None:
+                        sliced_shape[in_ax] = len(range(*item.indices(dim)))
+            else:
+                gather_axes.append((in_ax, item))
+            in_ax += 1
+
+        cur = x
+        if slice_axes:
+            cur = emit_slice(
+                cur,
+                slice_starts,
+                slice_ends,
+                slice_axes,
+                ONNXKerasTensor(sliced_shape, x.dtype),
+                steps=slice_steps,
+            )
+        for ax, idx in reversed(gather_axes):
+            next_shape = list(cur.shape)
+            next_shape.pop(ax)
+            cur = emit(
+                "Gather",
+                [cur, as_input(idx, "int64")],
+                ONNXKerasTensor(next_shape, x.dtype),
+                axis=ax,
+            )
+        unsqueeze_axes = []
+        out_ax = 0
+        for item in items:
+            if item is None:
+                unsqueeze_axes.append(out_ax)
+                out_ax += 1
+            elif isinstance(item, builtins.slice):
+                out_ax += 1
+        if unsqueeze_axes:
+            out_shape = list(cur.shape)
+            for ax in unsqueeze_axes:
+                out_shape.insert(ax, 1)
+            cur = emit(
+                "Unsqueeze",
+                [cur, constant(unsqueeze_axes, "int64")],
+                spec if spec is not None else ONNXKerasTensor(out_shape, x.dtype),
+            )
+        return cur
+
+    # General path: N-D integer fancy indexing and/or 0-D / N-D boolean masks.
+    cur = x
+    if has_0d_bool:
+        unsq_axes = []
+        cur_in_ax = 0
+        new_parsed = []
+        for kind, val in parsed:
+            if kind == "bool0d":
+                unsq_axes.append(cur_in_ax + len(unsq_axes))
+                if is_symbolic(val):
+                    b_1d = emit(
+                        "Reshape",
+                        [as_input(val, "bool"), constant([1], "int64")],
+                        ONNXKerasTensor((1,), "bool"),
+                    )
+                    nz = emit(
+                        "NonZero", [b_1d], ONNXKerasTensor((1, None), "int64")
+                    )
+                    idx_1d = emit(
+                        "Squeeze",
+                        [nz, constant([0], "int64")],
+                        ONNXKerasTensor((None,), "int64"),
+                    )
+                    new_parsed.append(("int_nd", idx_1d))
+                elif val:
+                    new_parsed.append(("int_nd", np.array([0], dtype="int64")))
+                else:
+                    new_parsed.append(("int_nd", np.empty((0,), dtype="int64")))
+            else:
+                new_parsed.append((kind, val))
+                cur_in_ax += _axes_consumed(kind, val)
+        new_shape = list(cur.shape)
+        for ax in unsq_axes:
+            new_shape.insert(ax, 1)
+        cur = emit(
+            "Unsqueeze",
+            [cur, constant(unsq_axes, "int64")],
+            ONNXKerasTensor(new_shape, x.dtype),
+        )
+        parsed = new_parsed
+
+    # Expand N-D boolean masks into per-axis 1-D integer index tensors.
+    num_adv_raw = sum(
+        1
+        for k, _ in parsed
+        if k in ("int_scalar", "int_sym0d", "int_nd", "bool_nd")
+    )
+    expanded = []
     in_ax = 0
-    for item in expanded:
-        if item is None:
+    for kind, val in parsed:
+        if kind == "meta":
+            expanded.append(("newaxis", None))
+        elif kind == "slice":
+            expanded.append(("slice", val))
+            in_ax += 1
+        elif kind == "bool_nd":
+            k_ndim = val.ndim
+            for j in range(k_ndim):
+                m_d = val.shape[j]
+                x_d = cur.shape[in_ax + j]
+                if m_d is not None and x_d is not None and m_d != x_d:
+                    raise IndexError(
+                        f"Boolean index did not match indexed tensor along "
+                        f"axis {in_ax + j}: tensor dimension is {x_d} but "
+                        f"boolean dimension is {m_d}."
+                    )
+            if not is_symbolic(val):
+                nz_tuple = np.nonzero(val)
+                for c_arr in nz_tuple:
+                    expanded.append(("adv", np.asarray(c_arr, dtype="int64")))
+            else:
+                nz = emit(
+                    "NonZero",
+                    [as_input(val, "bool")],
+                    ONNXKerasTensor((k_ndim, None), "int64"),
+                )
+                if k_ndim == 1:
+                    expanded.append(
+                        (
+                            "adv",
+                            emit(
+                                "Squeeze",
+                                [nz, constant([0], "int64")],
+                                ONNXKerasTensor((None,), "int64"),
+                            ),
+                        )
+                    )
+                elif num_adv_raw == 1:
+                    expanded.append(("adv_bool_pack", _SymBoolMask2DPlus(nz, k_ndim)))
+                    for _ in range(k_ndim - 1):
+                        expanded.append(("adv_bool_cont", None))
+                else:
+                    for r in range(k_ndim):
+                        row_r = emit_slice(
+                            nz,
+                            [r],
+                            [r + 1],
+                            [0],
+                            ONNXKerasTensor((1, None), "int64"),
+                        )
+                        expanded.append(
+                            (
+                                "adv",
+                                emit(
+                                    "Squeeze",
+                                    [row_r, constant([0], "int64")],
+                                    ONNXKerasTensor((None,), "int64"),
+                                ),
+                            )
+                        )
+            in_ax += k_ndim
+        else:
+            dim = cur.shape[in_ax]
+            if dim is not None and not is_symbolic(val):
+                arr_v = np.asarray(val)
+                if arr_v.size > 0 and (
+                    np.any(arr_v < -dim) or np.any(arr_v >= dim)
+                ):
+                    raise IndexError(
+                        f"Index out of bounds for axis {in_ax} with size {dim}."
+                    )
+            expanded.append(("adv", val))
+            in_ax += 1
+
+    # 1) Apply all non-trivial slices first.
+    slice_axes, slice_starts, slice_ends, slice_steps = [], [], [], []
+    sliced_shape = list(cur.shape)
+    in_ax = 0
+    for kind, item in expanded:
+        if kind == "newaxis":
             continue
-        if isinstance(item, builtins.slice):
-            dim = x.shape[in_ax]
+        if kind == "slice":
+            dim = cur.shape[in_ax]
             if not (item.start is None and item.stop is None and item.step == 1):
                 slice_axes.append(in_ax)
                 slice_starts.append(item.start)
@@ -429,11 +684,8 @@ def _getitem_symbolic(x, key):
                     sliced_shape[in_ax] = None
                 elif dim is not None:
                     sliced_shape[in_ax] = len(range(*item.indices(dim)))
-        else:
-            gather_axes.append((in_ax, item))
         in_ax += 1
 
-    cur = x
     if slice_axes:
         cur = emit_slice(
             cur,
@@ -444,27 +696,155 @@ def _getitem_symbolic(x, key):
             steps=slice_steps,
         )
 
-    # 2) Gather single-index axes from highest axis to lowest so earlier axis
-    #    indices stay valid.
-    for ax, idx in reversed(gather_axes):
-        next_shape = list(cur.shape)
-        next_shape.pop(ax)
-        cur = emit(
-            "Gather",
-            [cur, as_input(idx, "int64")],
-            ONNXKerasTensor(next_shape, x.dtype),
-            axis=ax,
+    # 2) Gather advanced-index axes.
+    adv_positions = [
+        i
+        for i, (k, _) in enumerate(expanded)
+        if k in ("adv", "adv_bool_pack", "adv_bool_cont")
+    ]
+    first_pos, last_pos = adv_positions[0], adv_positions[-1]
+    contiguous = all(
+        expanded[p][0] in ("adv", "adv_bool_pack", "adv_bool_cont")
+        for p in range(first_pos, last_pos + 1)
+    )
+
+    adv_axes = []
+    adv_items = []
+    bool_pack = None
+    in_ax = 0
+    for kind, item in expanded:
+        if kind == "newaxis":
+            continue
+        if kind == "adv":
+            adv_axes.append(in_ax)
+            adv_items.append(item)
+        elif kind == "adv_bool_pack":
+            adv_axes.append(in_ax)
+            bool_pack = item
+        elif kind == "adv_bool_cont":
+            adv_axes.append(in_ax)
+        in_ax += 1
+
+    if bool_pack is not None:
+        b_shape = (None,)
+        coords = emit(
+            "Transpose",
+            [bool_pack.nz],
+            ONNXKerasTensor((None, bool_pack.rank), "int64"),
+            perm=[1, 0],
         )
+        m_axes = len(adv_axes)
+        rem_axes = [a for a in range(cur.ndim) if a not in set(adv_axes)]
+        perm_in = adv_axes + rem_axes
+        cur_perm = (
+            cur
+            if perm_in == list(range(cur.ndim))
+            else emit(
+                "Transpose",
+                [cur],
+                ONNXKerasTensor([cur.shape[p] for p in perm_in], x.dtype),
+                perm=perm_in,
+            )
+        )
+        rem_shape = [cur.shape[a] for a in rem_axes]
+        cur = emit(
+            "GatherND",
+            [cur_perm, coords],
+            ONNXKerasTensor((*b_shape, *rem_shape), x.dtype),
+        )
+        if contiguous and adv_axes[0] > 0:
+            n_pre = adv_axes[0]
+            perm_out = (
+                list(range(1, 1 + n_pre))
+                + [0]
+                + list(range(1 + n_pre, 1 + len(rem_axes)))
+            )
+            cur = emit(
+                "Transpose",
+                [cur],
+                ONNXKerasTensor([cur.shape[p] for p in perm_out], x.dtype),
+                perm=perm_out,
+            )
+        del m_axes
+    elif len(adv_axes) == 1:
+        ax = adv_axes[0]
+        idx_t = as_input(adv_items[0], "int64")
+        b_shape = tuple(idx_t.shape)
+        out_sh = tuple(cur.shape[:ax]) + b_shape + tuple(cur.shape[ax + 1 :])
+        cur = emit(
+            "Gather", [cur, idx_t], ONNXKerasTensor(out_sh, x.dtype), axis=ax
+        )
+    else:
+        bcast_idxs, b_shape = _broadcast_int64_indices(adv_items)
+        u_spec = ONNXKerasTensor(b_shape + (1,), "int64")
+        parts = [
+            emit("Unsqueeze", [b, constant([-1], "int64")], u_spec)
+            for b in bcast_idxs
+        ]
+        coords = emit(
+            "Concat",
+            parts,
+            ONNXKerasTensor(b_shape + (len(parts),), "int64"),
+            axis=-1,
+        )
+        adv_set = set(adv_axes)
+        rem_axes = [a for a in range(cur.ndim) if a not in adv_set]
+        perm_in = adv_axes + rem_axes
+        cur_perm = (
+            cur
+            if perm_in == list(range(cur.ndim))
+            else emit(
+                "Transpose",
+                [cur],
+                ONNXKerasTensor([cur.shape[p] for p in perm_in], x.dtype),
+                perm=perm_in,
+            )
+        )
+        rem_shape = [cur.shape[a] for a in rem_axes]
+        cur = emit(
+            "GatherND",
+            [cur_perm, coords],
+            ONNXKerasTensor((*b_shape, *rem_shape), x.dtype),
+        )
+        r_ndim = len(b_shape)
+        if contiguous and adv_axes[0] > 0 and r_ndim > 0:
+            n_pre = adv_axes[0]
+            perm_out = (
+                list(range(r_ndim, r_ndim + n_pre))
+                + list(range(r_ndim))
+                + list(range(r_ndim + n_pre, r_ndim + len(rem_axes)))
+            )
+            cur = emit(
+                "Transpose",
+                [cur],
+                ONNXKerasTensor([cur.shape[p] for p in perm_out], x.dtype),
+                perm=perm_out,
+            )
 
     # 3) Insert `None` (`newaxis`) dimensions in one `Unsqueeze` node.
+    r_ndim = len(b_shape)
     unsqueeze_axes = []
-    out_ax = 0
-    for item in expanded:
-        if item is None:
-            unsqueeze_axes.append(out_ax)
-            out_ax += 1
-        elif isinstance(item, builtins.slice):
-            out_ax += 1
+    if contiguous:
+        cursor = 0
+        seen_adv = False
+        for kind, _ in expanded:
+            if kind == "newaxis":
+                unsqueeze_axes.append(cursor)
+                cursor += 1
+            elif kind == "slice":
+                cursor += 1
+            elif not seen_adv:
+                cursor += r_ndim
+                seen_adv = True
+    else:
+        cursor = r_ndim
+        for kind, _ in expanded:
+            if kind == "newaxis":
+                unsqueeze_axes.append(cursor)
+                cursor += 1
+            elif kind == "slice":
+                cursor += 1
+
     if unsqueeze_axes:
         out_shape = list(cur.shape)
         for ax in unsqueeze_axes:
@@ -472,7 +852,7 @@ def _getitem_symbolic(x, key):
         cur = emit(
             "Unsqueeze",
             [cur, constant(unsqueeze_axes, "int64")],
-            spec if spec is not None else ONNXKerasTensor(out_shape, x.dtype),
+            ONNXKerasTensor(out_shape, x.dtype),
         )
     return cur
 
@@ -570,8 +950,10 @@ _SUPPORTED_DTYPES = {
     "Expand": _ALL_NUMERIC | {"bool"},
     "Tile": _ALL_NUMERIC | {"bool"},
     "Gather": _ALL_NUMERIC | {"bool", "bfloat16"},
+    "GatherND": _ALL_NUMERIC | {"bool", "bfloat16"},
     "GatherElements": _ALL_NUMERIC | {"bool"},
     "ScatterND": _ALL_NUMERIC | {"bool"},
+    "NonZero": _ALL_NUMERIC | {"bool"},
     "OneHot": {"int64", "float16", "float32"},
     "LayerNormalization": _FLOATS,
     "BatchNormalization": _FLOATS,
@@ -619,7 +1001,9 @@ _SUPPORTED_DTYPES = {
     "Round": _FLOATS,
     "IsNaN": _FLOATS,
     "IsInf": {"float32", "float64"},
-    "Resize": _FLOATS,
+    "Resize": {"int8", "uint8", "int32", "float16", "float32"},
+    "Det": {"float32"},
+    "DFT": _FLOATS,
     "Multinomial": {"float16", "float32"},
     "RandomUniformLike": _FLOATS,
     "RandomNormalLike": _FLOATS,

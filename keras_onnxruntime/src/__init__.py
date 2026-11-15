@@ -15,6 +15,7 @@ from .core import cast
 from .core import compute_output_spec
 from .core import convert_to_numpy
 from .core import convert_to_tensor
+from .core import device_scope
 from .core import is_tensor
 from .core import shape
 from .variable import Variable
@@ -24,17 +25,6 @@ SUPPORTS_COMPLEX_DTYPES = False
 SUPPORTS_RAGGED_TENSORS = False
 SUPPORTS_SPARSE_TENSORS = False
 IS_THREAD_SAFE = True
-
-
-class device_scope:
-    def __init__(self, *args, **kwargs):
-        pass
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args, **kwargs):
-        pass
 
 
 __all__ = [
