@@ -219,6 +219,154 @@ def pinv(x, rcond=None):
     return np.linalg.pinv(core.convert_to_tensor(x), rcond=rcond)
 
 
+def slogdet(x):
+    if tracing.is_symbolic(x):
+        if x.ndim < 2:
+            raise ValueError(
+                f"`slogdet` requires at least 2D input, got shape {x.shape}."
+            )
+        m_dim, n_dim = x.shape[-2], x.shape[-1]
+        if m_dim is not None and n_dim is not None and m_dim != n_dim:
+            raise ValueError(
+                f"Last 2 dimensions of `slogdet` input must be square, got {x.shape}."
+            )
+        out_dt = numpy_ops._promote(x, force_float=True)
+        comp_dt = "float64" if out_dt == "float64" else "float32"
+        x_f = core.cast(x, comp_dt)
+        batch_shape = x.shape[:-2]
+        rt_batch = [
+            x.shape[i] if x.shape[i] is not None else core.shape(x_f)[i]
+            for i in range(x.ndim - 2)
+        ]
+        n_static = n_dim if n_dim is not None else m_dim
+        if n_static is None:
+            if comp_dt != "float32":
+                raise NotImplementedError(
+                    "Symbolic `slogdet` with dynamic matrix dimension requires float32."
+                )
+            d_val = tracing.emit(
+                "Det",
+                [x_f],
+                tracing.ONNXKerasTensor(batch_shape, "float32"),
+            )
+            s_out = numpy_ops.sign(d_val)
+            abs_d = numpy_ops.abs(d_val)
+            pos = numpy_ops.greater(abs_d, tracing.constant(0.0, "float32"))
+            lad_out = numpy_ops.where(
+                pos,
+                numpy_ops.log(
+                    numpy_ops.where(pos, abs_d, tracing.constant(1.0, "float32"))
+                ),
+                tracing.constant(-np.inf, "float32"),
+            )
+            if out_dt != "float32":
+                s_out = core.cast(s_out, out_dt)
+                lad_out = core.cast(lad_out, out_dt)
+            return s_out, lad_out
+
+        if n_static == 0:
+            s_z = numpy_ops.ones(rt_batch, dtype=out_dt)
+            l_z = numpy_ops.zeros(rt_batch, dtype=out_dt)
+            return s_z, l_z
+
+        mat = numpy_ops.reshape(x_f, (-1, n_static, n_static))
+        b_flat_s = mat.shape[0]
+        b_flat_rt = b_flat_s if b_flat_s is not None else core.shape(mat)[0]
+        sign_acc = numpy_ops.ones((b_flat_rt,), dtype=comp_dt)
+        log_acc = numpy_ops.zeros((b_flat_rt,), dtype=comp_dt)
+        row_idx = tracing.constant(
+            np.arange(n_static, dtype="int64").reshape(1, n_static, 1), "int64"
+        )
+        neg_one_c = tracing.constant(-1.0, comp_dt)
+        zero_c = tracing.constant(0.0, comp_dt)
+        one_c = tracing.constant(1.0, comp_dt)
+        ninf_c = tracing.constant(-np.inf, comp_dt)
+
+        for k in range(n_static):
+            col_k = mat[:, :, k]
+            valid_rows = tracing.constant(
+                (np.arange(n_static) >= k).reshape(1, n_static), "bool"
+            )
+            masked_abs = numpy_ops.where(
+                valid_rows, numpy_ops.abs(col_k), neg_one_c
+            )
+            piv_i = core.cast(
+                numpy_ops.argmax(masked_abs, axis=1, keepdims=True), "int64"
+            )
+            piv_1d = numpy_ops.squeeze(piv_i, axis=1)
+            k_c = tracing.constant(k, "int64")
+            swapped = numpy_ops.not_equal(piv_1d, k_c)
+            sign_acc = numpy_ops.where(
+                swapped, numpy_ops.negative(sign_acc), sign_acc
+            )
+            piv_3d = numpy_ops.expand_dims(piv_i, -1)
+            row_k = mat[:, k : k + 1, :]
+            row_piv = tracing.emit(
+                "GatherND",
+                [mat, tracing.as_input(piv_3d, "int64")],
+                tracing.ONNXKerasTensor((b_flat_s, 1, n_static), comp_dt),
+                batch_dims=1,
+            )
+            mat = numpy_ops.where(
+                numpy_ops.equal(row_idx, k_c),
+                row_piv,
+                numpy_ops.where(numpy_ops.equal(row_idx, piv_3d), row_k, mat),
+            )
+            diag_k = mat[:, k, k]
+            sign_acc = numpy_ops.multiply(sign_acc, numpy_ops.sign(diag_k))
+            abs_d = numpy_ops.abs(diag_k)
+            pos_d = numpy_ops.greater(abs_d, zero_c)
+            log_acc = numpy_ops.add(
+                log_acc,
+                numpy_ops.where(
+                    pos_d,
+                    numpy_ops.log(numpy_ops.where(pos_d, abs_d, one_c)),
+                    ninf_c,
+                ),
+            )
+            if k + 1 < n_static:
+                piv_row = mat[:, k : k + 1, :]
+                piv_elem = piv_row[:, :, k : k + 1]
+                safe_piv = numpy_ops.where(
+                    numpy_ops.greater(numpy_ops.abs(piv_elem), zero_c),
+                    piv_elem,
+                    one_c,
+                )
+                below_mask = tracing.constant(
+                    (np.arange(n_static) > k).reshape(1, n_static, 1), "bool"
+                )
+                factor = numpy_ops.where(
+                    below_mask,
+                    numpy_ops.divide(mat[:, :, k : k + 1], safe_piv),
+                    zero_c,
+                )
+                mat = numpy_ops.subtract(mat, numpy_ops.multiply(factor, piv_row))
+
+        s_res = (
+            numpy_ops.reshape(sign_acc, rt_batch)
+            if len(batch_shape) != 1
+            else sign_acc
+        )
+        l_res = (
+            numpy_ops.reshape(log_acc, rt_batch)
+            if len(batch_shape) != 1
+            else log_acc
+        )
+        s_res.shape = batch_shape
+        l_res.shape = batch_shape
+        if comp_dt != out_dt:
+            s_res = core.cast(s_res, out_dt)
+            l_res = core.cast(l_res, out_dt)
+        return s_res, l_res
+
+    arr = core.convert_to_tensor(x)
+    dt = numpy_ops._promote(arr, force_float=True)
+    work_dt = np.float64 if dt == "float64" else np.float32
+    sign, logabsdet = np.linalg.slogdet(arr.astype(work_dt))
+    np_dt = tracing.to_numpy_dtype(dt)
+    return sign.astype(np_dt), logabsdet.astype(np_dt)
+
+
 def jvp(fun, primals, tangents, has_aux=False):
     raise NotImplementedError(
         "`linalg.jvp` is not supported by the onnxruntime backend."

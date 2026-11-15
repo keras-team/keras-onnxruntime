@@ -4,6 +4,7 @@ from ..core import cond
 from ..core import convert_to_numpy
 from ..core import convert_to_tensor
 from ..core import custom_gradient
+from ..core import device_scope
 from ..core import fori_loop
 from ..core import is_tensor
 from ..core import make_unimplemented_getattr
@@ -14,12 +15,10 @@ from ..core import scatter_update
 from ..core import shape
 from ..core import slice
 from ..core import slice_update
+from ..core import stop_gradient
+from ..core import switch
 from ..core import unstack
 from ..core import while_loop
-
-
-def stop_gradient(x):
-    return x
 
 
 __all__ = [
@@ -29,6 +28,7 @@ __all__ = [
     "convert_to_numpy",
     "convert_to_tensor",
     "custom_gradient",
+    "device_scope",
     "fori_loop",
     "is_tensor",
     "random_seed_dtype",
@@ -39,6 +39,7 @@ __all__ = [
     "slice",
     "slice_update",
     "stop_gradient",
+    "switch",
     "unstack",
     "while_loop",
 ]

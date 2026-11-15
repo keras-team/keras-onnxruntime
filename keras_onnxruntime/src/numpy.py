@@ -365,14 +365,26 @@ def logical_not(x):
         return tracing.emit("Not", [tracing.as_input(x, "bool")], spec)
     return np.logical_not(x)
 
+def nonzero(x):
+    if tracing.is_symbolic(x):
+        if x.ndim == 0:
+            raise ValueError(
+                "Calling `nonzero` on 0-D tensors is not supported."
+            )
+        nz = tracing.emit(
+            "NonZero",
+            [x],
+            tracing.ONNXKerasTensor((x.ndim, None), "int64"),
+        )
+        nz_i32 = core.cast(nz, "int32")
+        return tuple(core.unstack(nz_i32, num=x.ndim, axis=0))
+    arr = _as_eager_tensor(x)
+    return tuple(indices.astype("int32") for indices in np.nonzero(arr))
+
+
 def where(condition, x1=None, x2=None):
     if x1 is None and x2 is None:
-        if tracing.is_symbolic(condition):
-            raise NotImplementedError(
-                "Single-argument `where(condition)` is not implemented yet "
-                "for symbolic tensors in the onnxruntime backend."
-            )
-        return np.where(condition)
+        return nonzero(condition)
     if x1 is None or x2 is None:
         raise ValueError("Both `x1` and `x2` must be specified, or neither.")
     if tracing.any_symbolic(condition, x1, x2):
@@ -395,7 +407,10 @@ def where(condition, x1=None, x2=None):
         ]
         return tracing.emit("Where", inputs, spec)
     dtype = _promote(x1, x2)
-    return np.where(condition, np.asarray(x1, dtype=dtype), np.asarray(x2, dtype=dtype))
+    np_dt = tracing.to_numpy_dtype(dtype)
+    return np.where(
+        condition, np.asarray(x1, dtype=np_dt), np.asarray(x2, dtype=np_dt)
+    )
 
 def _np_axis(axis):
     """NumPy accepts a tuple of axes but not a list."""
@@ -570,6 +585,48 @@ def broadcast_to(x, shape):
         spec = tracing.ONNXKerasTensor(static, standardize_dtype(x_t.dtype))
         return tracing.emit("Expand", [x_t, _shape_tensor(dims)], spec)
     return np.broadcast_to(x, shape)
+
+
+def broadcast_arrays(*args):
+    if not args:
+        return []
+    if tracing.any_symbolic(*args):
+        tensors = [
+            a if tracing.is_symbolic(a) else _as_eager_tensor(a) for a in args
+        ]
+        b_shape = tracing._static_broadcast_shape([t.shape for t in tensors])
+        if len(b_shape) == 0:
+            return [
+                t
+                if tracing.is_symbolic(t)
+                else tracing.as_input(t, standardize_dtype(t.dtype))
+                for t in tensors
+            ]
+        z_list = [zeros_like(t, dtype="int64") for t in tensors]
+        z_bcast = z_list[0]
+        for z_i in z_list[1:]:
+            z_bcast = add(z_bcast, z_i)
+        sh_tensor = (
+            tracing.emit_shape(z_bcast)
+            if tracing.is_symbolic(z_bcast)
+            else tracing.constant(z_bcast.shape, "int64")
+        )
+        out = []
+        for t in tensors:
+            dt = standardize_dtype(t.dtype)
+            t_in = t if tracing.is_symbolic(t) else tracing.as_input(t, dt)
+            out.append(
+                tracing.emit(
+                    "Expand",
+                    [t_in, sh_tensor],
+                    tracing.ONNXKerasTensor(b_shape, dt),
+                )
+            )
+        return out
+    return [
+        np.array(a, copy=True)
+        for a in np.broadcast_arrays(*[_as_eager_tensor(x) for x in args])
+    ]
 
 def transpose(x, axes=None):
     if tracing.is_symbolic(x):
@@ -1115,7 +1172,7 @@ def pad(x, pad_width, mode="constant", constant_values=None):
             f"`mode == 'constant'`. Received: mode={mode}"
         )
     if tracing.any_symbolic(x, constant_values):
-        if mode not in ("constant", "reflect", "edge"):
+        if mode not in ("constant", "reflect", "edge", "symmetric"):
             raise NotImplementedError(
                 f"`pad` with mode={mode!r} is not implemented yet for the "
                 "onnxruntime backend."
@@ -1125,6 +1182,50 @@ def pad(x, pad_width, mode="constant", constant_values=None):
         if x_t.ndim == 0:
             return x_t if tracing.is_symbolic(x_t) else core.convert_to_tensor(x_t)
         x_dtype = standardize_dtype(x_t.dtype)
+        if mode == "symmetric":
+            cur = x_t if tracing.is_symbolic(x_t) else tracing.constant(x_t, x_dtype)
+            for ax, (b, a) in enumerate(pairs):
+                if b == 0 and a == 0:
+                    continue
+                n_static = cur.shape[ax]
+                if n_static is not None:
+                    if n_static == 0:
+                        raise ValueError(
+                            f"can't extend empty axis {ax} using modes other than 'constant' or 'empty'"
+                        )
+                    t = np.arange(-b, n_static + a, dtype="int64")
+                    u = np.mod(t, 2 * n_static)
+                    idx_np = np.where(u < n_static, u, 2 * n_static - 1 - u).astype("int64")
+                    idx_1d = tracing.constant(idx_np, "int64")
+                    out_dim = n_static + b + a
+                else:
+                    n_rt = tracing.as_input(core.shape(cur)[ax], "int64")
+                    end_rt = add(n_rt, tracing.constant(a, "int64"))
+                    t = tracing.emit(
+                        "Range",
+                        [
+                            tracing.constant(-b, "int64"),
+                            end_rt,
+                            tracing.constant(1, "int64"),
+                        ],
+                        tracing.ONNXKerasTensor((None,), "int64"),
+                    )
+                    two_n = multiply(tracing.constant(2, "int64"), n_rt)
+                    u = mod(add(mod(t, two_n), two_n), two_n)
+                    idx_1d = where(
+                        less(u, n_rt),
+                        u,
+                        subtract(subtract(two_n, tracing.constant(1, "int64")), u),
+                    )
+                    out_dim = None
+                new_shape = cur.shape[:ax] + (out_dim,) + cur.shape[ax + 1 :]
+                cur = tracing.emit(
+                    "Gather",
+                    [cur, tracing.as_input(idx_1d, "int64")],
+                    tracing.ONNXKerasTensor(new_shape, x_dtype),
+                    axis=ax,
+                )
+            return cur
         pads_1d = [b for b, _ in pairs] + [a for _, a in pairs]
         out_shape = tuple(
             None if d is None else d + b + a
@@ -2115,6 +2216,12 @@ def geomspace(start, stop, num=50, endpoint=True, dtype=None, axis=0):
         dtype=exec_dt,
         axis=axis,
     ).astype(out_dt)
+
+
+def slogdet(x):
+    from . import linalg as linalg_ops
+
+    return linalg_ops.slogdet(x)
 
 
 __getattr__ = core.make_unimplemented_getattr("numpy")

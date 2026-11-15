@@ -1,10 +1,12 @@
 import builtins
+import contextlib
 import functools
 import inspect
 import types
 
 import numpy as np
 from keras.src import tree
+from keras.src.backend.common import standardize_dtype
 from keras.src.backend.common.keras_tensor import KerasTensor
 from keras.src.backend.common.stateless_scope import StatelessScope
 from keras.src.backend.common.symbolic_scope import SymbolicScope
@@ -699,19 +701,61 @@ def fori_loop(lower, upper, body_fun, init_val):
 
 
 def scatter(indices, values, shape):
-    if tracing.any_symbolic(indices, values, shape):
-        raise NotImplementedError(
-            "Symbolic `scatter` is not implemented yet for the onnxruntime backend."
+    from . import numpy as numpy_ops
+
+    dims = numpy_ops._unpack_dims(shape)
+    if tracing.any_symbolic(indices, values, dims):
+        val_t = (
+            values if tracing.is_symbolic(values) else convert_to_tensor(values)
         )
+        dt = standardize_dtype(val_t.dtype)
+        work_dt = "int32" if dt == "bool" else dt
+        zeros = numpy_ops.zeros(dims, dtype=work_dt)
+        zeros_sym = (
+            zeros
+            if tracing.is_symbolic(zeros)
+            else tracing.as_input(zeros, work_dt)
+        )
+        idx_in = tracing.as_input(indices, "int64")
+        if idx_in.ndim < 1:
+            raise ValueError(
+                f"`scatter` indices must have rank >= 1, got {idx_in.shape}."
+            )
+        idx_len = idx_in.shape[-1]
+        val_w = cast(val_t, work_dt) if dt != work_dt else val_t
+        if idx_len is None:
+            idx_nd = idx_in
+            upd_in = tracing.as_input(val_w, work_dt)
+        else:
+            idx_nd = numpy_ops.reshape(idx_in, (-1, idx_len))
+            val_tail = dims[idx_len:]
+            upd_in = tracing.as_input(
+                numpy_ops.reshape(
+                    tracing.as_input(val_w, work_dt), (-1, *val_tail)
+                ),
+                work_dt,
+            )
+        out = tracing.emit(
+            "ScatterND",
+            [zeros_sym, tracing.as_input(idx_nd, "int64"), upd_in],
+            tracing.ONNXKerasTensor(zeros_sym.shape, work_dt),
+            reduction="add",
+        )
+        if dt == "bool":
+            return numpy_ops.greater(out, tracing.constant(0, "int32"))
+        return out
     indices = convert_to_tensor(indices)
     values = convert_to_tensor(values)
-    zeros = np.zeros(shape, dtype=values.dtype)
+    orig_np_dt = values.dtype
+    work_vals = values.astype(np.int32) if orig_np_dt == np.bool_ else values
+    out_shape = tuple(int(d) for d in dims)
+    zeros = np.zeros(out_shape, dtype=work_vals.dtype)
     index_length = indices.shape[-1]
-    value_shape = shape[index_length:]
+    value_shape = out_shape[index_length:]
     indices = np.reshape(indices, [-1, index_length])
-    values = np.reshape(values, [-1] + list(value_shape))
-    np.add.at(zeros, tuple(indices.T), values)
-    return zeros
+    work_vals = np.reshape(work_vals, [-1] + list(value_shape))
+    np.add.at(zeros, tuple(indices.T), work_vals)
+    return zeros > 0 if orig_np_dt == np.bool_ else zeros
 
 
 def scatter_update(inputs, indices, updates, reduction=None):
@@ -725,22 +769,38 @@ def scatter_update(inputs, indices, updates, reduction=None):
     if reduction not in red_map:
         raise ValueError(f"Unsupported reduction: {reduction}")
     if tracing.any_symbolic(inputs, indices, updates):
+        from . import numpy as numpy_ops
+
         in_t = inputs if tracing.is_symbolic(inputs) else convert_to_tensor(inputs)
-        dt = in_t.dtype if tracing.is_symbolic(in_t) else in_t.dtype.name
-        data_in = in_t if tracing.is_symbolic(in_t) else tracing.as_input(in_t, dt)
+        dt = standardize_dtype(in_t.dtype)
+        use_i32_bool = dt == "bool" and reduction is not None
+        work_dt = "int32" if use_i32_bool else dt
+        in_w = cast(in_t, work_dt) if use_i32_bool else in_t
+        data_in = in_w if tracing.is_symbolic(in_w) else tracing.as_input(in_w, work_dt)
         idx_in = tracing.as_input(indices, "int64")
-        upd_in = tracing.as_input(updates, dt)
-        return tracing.emit(
+        upd_in = tracing.as_input(updates, work_dt)
+        out = tracing.emit(
             "ScatterND",
             [data_in, idx_in, upd_in],
-            tracing.ONNXKerasTensor(data_in.shape, dt),
+            tracing.ONNXKerasTensor(data_in.shape, work_dt),
             reduction=red_map[reduction],
         )
+        if use_i32_bool:
+            return numpy_ops.greater(out, tracing.constant(0, "int32"))
+        return out
     out = np.array(convert_to_tensor(inputs), copy=True)
     idx = tuple(np.moveaxis(np.asarray(indices), -1, 0))
     upd = convert_to_tensor(updates, dtype=out.dtype)
     if reduction is None:
         out[idx] = upd
+    elif out.dtype == np.bool_:
+        out_i = out.astype(np.int32)
+        upd_i = upd.astype(np.int32)
+        if reduction in ("add", "max"):
+            np.add.at(out_i, idx, upd_i)
+        else:
+            np.multiply.at(out_i, idx, upd_i)
+        return out_i > 0
     elif reduction == "add":
         np.add.at(out, idx, upd)
     elif reduction == "max":
@@ -750,6 +810,42 @@ def scatter_update(inputs, indices, updates, reduction=None):
     elif reduction == "mul":
         np.multiply.at(out, idx, upd)
     return out
+
+
+def switch(index, branches, *operands):
+    n = len(branches)
+    if n == 0:
+        raise ValueError("`branches` in `switch` must be non-empty.")
+    if n == 1:
+        return branches[0](*operands)
+    if tracing.is_symbolic(index):
+        from . import numpy as numpy_ops
+
+        idx_i32 = numpy_ops.clip(cast(index, "int32"), 0, n - 1)
+
+        def _select(lo, hi):
+            if lo == hi:
+                return branches[lo](*operands)
+            mid = (lo + hi) // 2
+            return cond(
+                numpy_ops.less_equal(idx_i32, mid),
+                lambda: _select(lo, mid),
+                lambda: _select(mid + 1, hi),
+            )
+
+        return _select(0, n - 1)
+    idx_int = int(np.clip(convert_to_tensor(index, "int32"), 0, n - 1))
+    return branches[idx_int](*operands)
+
+
+def stop_gradient(variable):
+    return variable
+
+
+@contextlib.contextmanager
+def device_scope(device_name):
+    del device_name
+    yield
 
 def make_unimplemented_getattr(module_name):
     """Module `__getattr__` that fails loudly for ops that do not exist yet.

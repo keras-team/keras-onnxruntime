@@ -901,12 +901,6 @@ def test_not_yet_supported_traced_arguments_raise():
         nn_ops.one_hot(placeholder((None,), "int32"), index)
     with pytest.raises(NotImplementedError, match="synchronized=True"):
         nn_ops.moments(x, axes=[1], synchronized=True)
-    with pytest.raises(NotImplementedError, match="Single-argument `where"):
-        numpy_ops.where(x > 0)
-    with pytest.raises(NotImplementedError, match="Boolean.*indexing"):
-        _ = x[x > 0]
-    with pytest.raises(NotImplementedError, match="Fancy"):
-        _ = x[[0, 1]]
     with pytest.raises(NotImplementedError, match="Symbolic slice step"):
         _ = x[::index]
 
