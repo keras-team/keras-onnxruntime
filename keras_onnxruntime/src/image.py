@@ -8,6 +8,7 @@ from . import core
 from . import numpy as numpy_ops
 from .compiler import build_session
 from .compiler import placeholder
+from .compiler import run_session
 from .compiler import tensor as tracing
 from .core import make_unimplemented_getattr
 
@@ -51,7 +52,7 @@ def rgb_to_grayscale(images, data_format=None):
     gray = np.expand_dims(gray, axis=channels_axis)
     if is_int_dtype(orig_dt):
         gray = np.round(gray)
-    return gray.astype(orig_dt)
+    return gray.astype(tracing.to_numpy_dtype(orig_dt))
 
 
 def _resize_symbolic(images, size, interpolation, data_format):
@@ -136,7 +137,7 @@ def resize(
     ph = placeholder(arr.shape, arr.dtype)
     sym_out = _resize_symbolic(ph, size, interpolation, data_format)
     sess, in_names = build_session([ph], [sym_out])
-    return sess.run(None, {in_names[0]: arr})[0]
+    return run_session(sess, in_names, [arr])[0]
 
 
 __getattr__ = make_unimplemented_getattr("image")
