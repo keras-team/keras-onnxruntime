@@ -2,7 +2,7 @@
 
 An ONNX Runtime pluggable inference backend for **Keras 3** and **KerasHub**.
 
-`keras-onnxruntime` runs Keras 3 models and pretrained KerasHub architectures (`BertTextClassifier`, `BertBackbone`, `GemmaCausalLM`, `GemmaBackbone`, CNNs, and Functional/Subclassed models) directly on **ONNX Runtime** with **zero runtime dependency on TensorFlow, JAX, or PyTorch**.
+`keras-onnxruntime` runs Keras 3 models and pretrained KerasHub architectures (`Qwen3CausalLM`, `SmolVLM2CausalLM`, `Gemma4CausalLM`, `ModernBertTextEmbedder`, `BertTextClassifier`, CNNs, and Functional/Subclassed models) directly on **ONNX Runtime**; the backend itself has **zero runtime dependency on TensorFlow, JAX, or PyTorch**.
 
 ## Highlights
 
@@ -12,20 +12,38 @@ An ONNX Runtime pluggable inference backend for **Keras 3** and **KerasHub**.
 - **Hardware Execution Providers (GPU & CPU):** Automatically uses `CUDAExecutionProvider` or `DmlExecutionProvider` when `onnxruntime-gpu` or `onnxruntime-directml` is installed (falling back to `CPUExecutionProvider`), with explicit `KERAS_ORT_PROVIDERS` overrides and `with keras.device("cpu"):` / `with keras.device("gpu:0"):` scoping (including opt-in `CoreMLExecutionProvider` on Apple Silicon).
 - **Unlimited Model Size (`> 2 GB` Zero-Copy Weights):** Weight tensors (`>= 1 KB`) are bound directly from memory via `onnxruntime.SessionOptions.add_external_initializers` and `OrtValue`, completely bypassing Protocol Buffers' 2 GB serialization ceiling with **zero temporary files on disk** and **zero per-model hooks in KerasHub**.
 - **Lightweight & Framework-Free:** Requires only `keras`, `numpy`, `scipy`, `onnx`, and `onnxruntime`.
-- **Numerical Parity with JAX:** Matches `KERAS_BACKEND=jax` within float32 round-off (`4.5e-7` to `5.3e-5` max absolute difference from 4M-parameter BERT-Tiny up to 2.5B-parameter `gemma_2b_en`) and produces bit-identical greedy token sequences in `GemmaCausalLM.generate()`.
+- **Numerical Parity:** Matches JAX/PyTorch float32 outputs within floating-point round-off and produces bit-identical greedy token sequences in autoregressive `.generate()`.
 
 ## Installation
 
+### CPU (Standalone or Notebook)
+
 ```bash
-# CPU (default)
-pip install -e .
+pip install -U "git+https://github.com/keras-team/keras.git"
+pip install -U "keras-onnxruntime[kerashub] @ git+https://github.com/laxmareddyp/keras-onnxruntime.git"
+pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
+```
 
-# NVIDIA CUDA GPU (bundles CUDA & cuDNN runtime wheels)
-pip install -e ".[gpu]"
+### NVIDIA CUDA GPU / Google Colab
 
-# Optional: TensorFlow-free KerasHub & test dependencies
+```bash
+pip install -U "git+https://github.com/keras-team/keras.git"
+pip install -U "keras-onnxruntime[kerashub] @ git+https://github.com/laxmareddyp/keras-onnxruntime.git"
+pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
+
+# Replace CPU onnxruntime with CUDA + cuDNN runtime wheels
+pip uninstall -y onnxruntime
+pip install -U "onnxruntime-gpu[cuda,cudnn]"
+```
+
+> **Note (Google Colab):** If `keras` was already imported in the notebook session before installing, click **Runtime -> Restart session** before running model code.
+
+### Local Development
+
+```bash
+pip install -U "git+https://github.com/keras-team/keras.git"
 pip install -e ".[dev,kerashub]"
-pip install --no-deps git+https://github.com/keras-team/keras-hub.git
+pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
 ```
 
 ## Execution Providers & Device Scoping
@@ -66,7 +84,11 @@ with keras.device("cpu"):
     probs_cpu = model.predict(batch)  # Pinned to CPUExecutionProvider
 ```
 
-### KerasHub Pretrained Models (`BertTextClassifier` & `GemmaCausalLM`, Including Multi-GB Checkpoints)
+### KerasHub Pretrained Models (`compile`, `predict`, & `generate`)
+
+> **Note:** `model.predict()` and `model.evaluate()` compile to ONNX Runtime automatically via Keras 3's `Trainer`. Attaching `model.generate_function = keras_onnxruntime.make_generate_function(...)` compiles autoregressive `.generate()` into an ONNX `Loop` graph today and will happen automatically once the generic backend generation hook lands in `keras-hub`.
+
+#### 1. `Qwen3CausalLM` — Decoder-Only Text LLM (Ungated Hugging Face Hub)
 
 ```python
 import os
@@ -75,46 +97,96 @@ os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
 os.environ["KERAS_BACKEND"] = "onnxruntime"
 
 import keras_hub
-import numpy as np
+import keras_onnxruntime
 
-# 1. Pretrained BERT text classification from raw strings
-classifier = keras_hub.models.BertTextClassifier.from_preset(
-    "bert_tiny_en_uncased_sst2"
-)
-logits = classifier.predict(
-    [
-        "An exhilarating masterpiece with brilliant performances.",
-        "Dull, predictable, and painfully slow.",
-    ]
-)
+print("Active ORT providers:", keras_onnxruntime.get_execution_providers())
 
-# 2. Pretrained 2.5B Gemma (~10 GB fp32) — zero 2 GB cap, zero temp files
-gemma_2b = keras_hub.models.GemmaCausalLM.from_preset(
-    "gemma_2b_en", preprocessor=None
+qwen = keras_hub.models.Qwen3CausalLM.from_preset("hf://Qwen/Qwen3-0.6B")
+qwen.preprocessor.sequence_length = 64
+qwen.compile(sampler="greedy")
+
+# Compiled ONNX Runtime predict()
+logits = qwen.predict(["The capital of France is"])
+
+# Compiled ONNX Runtime generate()
+qwen.generate_function = keras_onnxruntime.make_generate_function(
+    qwen, qwen.generate_step, static_argnames=("stop_token_ids",)
 )
-prompt = {
-    "token_ids": np.array([[2, 651, 9456, 576, 2793, 603, 0, 0]], dtype="int32"),
-    "padding_mask": np.array([[1, 1, 1, 1, 1, 1, 0, 0]], dtype="int32"),
-}
-logits_2b = gemma_2b.predict(prompt)
+print(qwen.generate("The capital of France is", max_length=32))
 ```
 
-## KerasHub Numerical Parity & CPU Benchmark (JAX vs ONNX Runtime)
+#### 2. `SmolVLM2CausalLM` — Vision-Language Multimodal Model (Image + Text Generation)
 
-Measured on Linux `x86_64` (`n2-highmem-64`, `onnxruntime 1.32.0`, `jax 0.10.2`, `float32`, CPU):
+```python
+import os
 
-| Pretrained Model | Parameters | Max `\|JAX - ORT\|` | Mean `\|JAX - ORT\|` | Top-1 / Token Match | JAX Median (ms) | ORT Median (ms) |
-| :--- | ---: | ---: | ---: | :---: | ---: | ---: |
-| `bert_tiny_en_uncased_sst2` (`BertTextClassifier`, raw strings) | 4,386,178 | `7.153e-07` | `5.364e-07` | `True` | 1063.47 | **61.81** |
-| `bert_base_en_uncased` (`BertBackbone`, 12-layer encoder) | 109,482,240 | `3.487e-06` | `2.020e-07` | `True` | 40.05 | 57.22 |
-| `hf://ariG23498/tiny-gemma-test` (`GemmaCausalLM`, `.predict` + `.generate`) | 8,342,624 | `4.470e-07` | `5.176e-08` | `True` (exact IDs) | 39.76 | **4.96** |
-| `hf://ariG23498/tiny-gemma-2-test` (`GemmaCausalLM`, sliding window + softcap) | 8,473,760 | `5.960e-07` | `7.718e-08` | `True` (exact IDs) | 42.60 | **6.64** |
-| `gemma_2b_en` (`GemmaCausalLM`, 2.5B params / ~10 GB `float32`) | 2,506,172,416 | `5.341e-05` | `1.722e-05` | `True` (top-5 match) | 302.00 | 1359.90 |
+os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
+os.environ["KERAS_BACKEND"] = "onnxruntime"
 
-Reproduce with:
+import keras_hub
+import keras_onnxruntime
+import numpy as np
 
-```bash
-python benchmarks/verify_kerashub_parity.py --include-gemma-2b
+vlm = keras_hub.models.SmolVLM2CausalLM.from_preset(
+    "hf://HuggingFaceTB/SmolVLM2-256M-Video-Instruct"
+)
+vlm.compile(sampler="greedy")
+vlm.generate_function = keras_onnxruntime.make_generate_function(
+    vlm, vlm.generate_step, static_argnames=("stop_token_ids",)
+)
+
+image = np.zeros((384, 384, 3), dtype="uint8")
+response = vlm.generate(
+    {
+        "prompts": (
+            "<|im_start|>User:<image>What color is this image?"
+            "<end_of_utterance>\nAssistant:"
+        ),
+        "images": image,
+    },
+    max_length=1152,
+)
+print(response)
+```
+
+#### 3. `Gemma4CausalLM` — Multi-GB Multimodal LLM (`bfloat16`, `> 2 GB` Zero-Copy Weights)
+
+> **Note:** `Gemma4CausalLMPreprocessor` in `keras-hub` currently uses TensorFlow string/ragged ops for preprocessing (pre-installed on Google Colab; run `pip install tensorflow-cpu` in standalone environments, or pass `preprocessor=None` for TF-free tokenized inputs).
+
+```python
+import os
+
+os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
+os.environ["KERAS_BACKEND"] = "onnxruntime"
+# Set KAGGLE_API_TOKEN (for KGAT_... tokens) or KAGGLE_USERNAME + KAGGLE_KEY
+# after accepting the Gemma 4 license at https://www.kaggle.com/models/keras/gemma4
+
+import keras
+import keras_hub
+import keras_onnxruntime
+
+keras.config.set_dtype_policy("bfloat16")
+gemma4_lm = keras_hub.models.Gemma4CausalLM.from_preset("gemma4_instruct_2b")
+gemma4_lm.compile(sampler="greedy")
+
+# Compiled ONNX Runtime predict()
+logits = gemma4_lm.predict(
+    {
+        "prompts": ["What is the capital of France?"],
+        "responses": [""],
+    }
+)
+
+# Compiled ONNX Runtime generate()
+gemma4_lm.generate_function = keras_onnxruntime.make_generate_function(
+    gemma4_lm, gemma4_lm.generate_step, static_argnames=("stop_token_ids",)
+)
+print(
+    gemma4_lm.generate(
+        "Explain ONNX Runtime in two sentences.",
+        max_length=64,
+    )
+)
 ```
 
 ## Architecture & Operator Coverage
@@ -126,12 +198,19 @@ python benchmarks/verify_kerashub_parity.py --include-gemma-2b
 
 ## Running Tests
 
+`tests/` covers ONNX Runtime–specific internals (`CUDAExecutionProvider` / `keras.device` scoping, `> 2 GB` zero-copy external weight binding, opset-18 IR & `Loop`/`If` compiler invariants, and `make_generate_function`):
+
 ```bash
-# Backend unit & KerasHub parity tests
+# 1. ONNX Runtime compiler, session, provider & KerasHub parity tests
 KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_BACKEND=onnxruntime pytest tests/
 
-# Full Keras Core test suite (with excluded_tests.txt)
-KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_HOME=$PWD/.github/workflows/config \
-  pytest ../keras/keras -n auto --dist loadfile \
-  --ignore ../keras/keras/src/applications --ignore ../keras/keras/src/wrappers
+# 2. Full Keras Core test suite (run from a keras checkout)
+KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_HOME=../keras-onnxruntime/.github/workflows/config \
+  pytest keras -n auto --dist loadscope \
+  --ignore keras/src/applications --ignore keras/src/wrappers
+
+# 3. Full KerasHub test suite (run from a keras-hub checkout)
+KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_BACKEND=onnxruntime \
+  pytest keras_hub -n auto --dist loadscope \
+  -p keras_onnxruntime.pytest_kerashub_plugin
 ```
