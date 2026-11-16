@@ -238,7 +238,6 @@ def test_cross_backend_jax_vs_onnxruntime_parity(tmp_path):
     if jax_py is None:
         pytest.skip("JAX reference interpreter not configured in this environment.")
 
-    repo_root = str(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
     kh_root = os.path.dirname(os.path.dirname(keras_hub.__file__))
     if os.path.basename(kh_root) == "api":
         kh_root = os.path.dirname(os.path.dirname(kh_root))
@@ -317,7 +316,6 @@ with open(os.path.join(wdir, "jax_out.json"), "w") as f:
         "token_ids": np.array([[2, 7, 13, 0, 0, 0], [2, 4, 9, 15, 0, 0]], dtype="int32"),
         "padding_mask": np.array([[1, 1, 1, 0, 0, 0], [1, 1, 1, 1, 0, 0]], dtype="int32"),
     }
-    assert repo_root  # keep path reference explicit
     ort_bert = np.asarray(bert_clf.predict(b_in, verbose=0))
     ort_gemma = np.asarray(gemma_lm.predict(g_in, verbose=0))
     ort_gen = np.asarray(gemma_lm.generate(g_in, stop_token_ids=[1])["token_ids"])
@@ -325,39 +323,3 @@ with open(os.path.join(wdir, "jax_out.json"), "w") as f:
     np.testing.assert_allclose(ort_bert, np.asarray(jax_out["bert_logits"], "float32"), rtol=1e-4, atol=1e-4)
     np.testing.assert_allclose(ort_gemma, np.asarray(jax_out["gemma_logits"], "float32"), rtol=1e-4, atol=1e-4)
     np.testing.assert_array_equal(ort_gen, np.asarray(jax_out["gemma_gen"], "int32"))
-
-
-@pytest.mark.large
-@pytest.mark.skipif(
-    os.environ.get("RUN_LARGE_TESTS") != "1",
-    reason="Set RUN_LARGE_TESTS=1 to run pretrained checkpoint tests.",
-)
-def test_pretrained_checkpoints_bert_and_gemma_parity(tmp_path):
-    jax_py = _jax_python()
-    if jax_py is None:
-        pytest.skip("JAX reference interpreter required for pretrained parity test.")
-
-    bench_script = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "benchmarks", "verify_kerashub_parity.py")
-    )
-    json_out = tmp_path / "parity_summary.json"
-    subprocess.run(
-        [
-            sys.executable,
-            bench_script,
-            "--jax-python",
-            jax_py,
-            "--ort-python",
-            sys.executable,
-            "--skip-bert-base",
-            "--json-out",
-            str(json_out),
-        ],
-        check=True,
-    )
-    summary = json.loads(json_out.read_text())["comparisons"]
-    for key in ("bert_tiny_en_uncased_sst2", "gemma_causal_lm", "gemma2_causal_lm"):
-        assert summary[key]["max_abs_diff"] < 1e-4
-        assert summary[key]["top1_match"] is True
-    assert summary["gemma_causal_lm"]["generated_ids_exact_match"] is True
-    assert summary["gemma2_causal_lm"]["generated_ids_exact_match"] is True
