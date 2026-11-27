@@ -8,8 +8,8 @@ from keras.src.backend.common import standardize_dtype
 from keras.src.backend.common.backend_utils import canonicalize_axis
 from keras.src.backend.config import floatx
 
-from . import core
 from ..compiler import tensor as tracing
+from . import core
 
 # Every op computes with NumPy for concrete inputs and records ONNX nodes when
 # any input is a symbolic `ONNXKerasTensor`.

@@ -1,12 +1,11 @@
 import numpy as np
 import scipy.special
-
 from keras.src.backend.common import dtypes
 from keras.src.backend.common import standardize_dtype
 
+from ..compiler import tensor as tracing
 from . import core
 from . import numpy as numpy_ops
-from ..compiler import tensor as tracing
 
 
 def top_k(x, k, sorted=True, is_stable=True):

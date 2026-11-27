@@ -21,9 +21,9 @@ from keras.src.backend.config import epsilon as backend_epsilon
 from keras.src.backend.config import floatx
 from keras.src.utils.argument_validation import standardize_tuple
 
+from ..compiler import tensor as tracing
 from . import core
 from . import numpy as numpy_ops
-from ..compiler import tensor as tracing
 
 _SELU_ALPHA = 1.6732632423543772848170429916717
 _SELU_SCALE = 1.0507009873554804934193349852946
