@@ -1,16 +1,17 @@
 import numpy as np
 import scipy.special
 
+from keras.src.backend.common import dtypes
 from keras.src.backend.common import standardize_dtype
 
 from . import core
 from . import numpy as numpy_ops
-from .compiler import tensor as tracing
+from ..compiler import tensor as tracing
 
 
 def top_k(x, k, sorted=True, is_stable=True):
     if tracing.any_symbolic(x, k):
-        x_t = x if tracing.is_symbolic(x) else np.asarray(x)
+        x_t = x if tracing.is_symbolic(x) else core.convert_to_tensor(x)
         k_val = None if tracing.is_symbolic(k) else int(k)
         if k_val is not None and k_val < 0:
             raise ValueError(f"`k` must be non-negative, got {k_val}.")
@@ -24,7 +25,7 @@ def top_k(x, k, sorted=True, is_stable=True):
         out_shape[-1] = k_val
         val_spec = tracing.ONNXKerasTensor(out_shape, x_t.dtype)
         idx_i64_spec = tracing.ONNXKerasTensor(out_shape, "int64")
-        k_1d = numpy_ops.reshape(tracing.as_input(k, "int64"), (1,))
+        k_1d = tracing.as_int64_1d(k)
         values, indices_i64 = tracing.emit_multi(
             "TopK",
             [x_t, k_1d],
@@ -35,7 +36,7 @@ def top_k(x, k, sorted=True, is_stable=True):
         )
         return values, core.cast(indices_i64, "int32")
 
-    arr = np.asarray(x)
+    arr = core.convert_to_tensor(x)
     k = int(k)
     if k < 0:
         raise ValueError(f"`k` must be non-negative, got {k}.")
@@ -65,34 +66,30 @@ def top_k(x, k, sorted=True, is_stable=True):
 
 def rsqrt(x):
     if tracing.is_symbolic(x):
-        spec = tracing.keras_spec("math", "Rsqrt", x)
-        root = tracing.emit("Sqrt", [tracing.as_input(x, spec.dtype)], spec)
+        dt = numpy_ops._promote(x, force_float=True)
+        spec = tracing.ONNXKerasTensor(x.shape, dt)
+        root = tracing.emit("Sqrt", [tracing.as_input(x, dt)], spec)
         return tracing.emit("Reciprocal", [root], spec)
     arr = numpy_ops._as_eager_tensor(x)
-    dt = standardize_dtype(arr.dtype)
-    if dt not in ("bfloat16", "float16", "float32", "float64"):
-        raise NotImplementedError(
-            f"The ONNX `Sqrt` op does not support {dt} inputs, so "
-            "this operation is not implemented yet for that dtype in the "
-            "onnxruntime backend."
-        )
-    work = arr.astype(np.float32) if dt == "bfloat16" else arr
+    dt = dtypes.promote_to_float_dtype(arr.dtype)
+    work = arr.astype(np.float32) if dt == "bfloat16" else arr.astype(dt)
     return np.reciprocal(np.sqrt(work)).astype(tracing.to_numpy_dtype(dt))
 
 
 def erf(x):
     if tracing.is_symbolic(x):
-        spec = tracing.keras_spec("math", "Erf", x)
-        return tracing.emit("Erf", [tracing.as_input(x, spec.dtype)], spec)
+        dt = numpy_ops._promote(x, force_float=True)
+        spec = tracing.ONNXKerasTensor(x.shape, dt)
+        return tracing.emit("Erf", [tracing.as_input(x, dt)], spec)
     arr = numpy_ops._as_eager_tensor(x)
-    dt = standardize_dtype(arr.dtype)
+    dt = dtypes.promote_to_float_dtype(arr.dtype)
     if dt not in ("bfloat16", "float16", "float32"):
         raise NotImplementedError(
             f"The ONNX `Erf` op does not support {dt} inputs, so "
             "this operation is not implemented yet for that dtype in the "
             "onnxruntime backend."
         )
-    work = arr.astype(np.float32) if dt in ("bfloat16", "float16") else arr
+    work = arr.astype(np.float32) if dt in ("bfloat16", "float16") else arr.astype(dt)
     return scipy.special.erf(work).astype(tracing.to_numpy_dtype(dt))
 
 
@@ -193,7 +190,7 @@ def _segment_reduce(data, segment_ids, reduction, num_segments=None, sorted=Fals
         return res
 
     d_arr = core.convert_to_tensor(data)
-    s_arr = core.convert_to_tensor(segment_ids, dtype="int64")
+    s_arr = np.asarray(segment_ids, dtype="int64")
     dt = standardize_dtype(d_arr.dtype)
     is_bool = dt == "bool"
     work_dt = (

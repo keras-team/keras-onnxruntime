@@ -13,8 +13,8 @@ from .compiler import placeholder
 from .compiler import provider_cache_key
 from .compiler import resolve_providers
 from .compiler import run_session
-from .core import convert_to_tensor
-from .core import is_tensor
+from .ops.core import convert_to_tensor
+from .ops.core import is_tensor
 from .variable import assignment_count
 
 

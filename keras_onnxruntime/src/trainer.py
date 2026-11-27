@@ -19,8 +19,10 @@ from .compiler import placeholder
 from .compiler import provider_cache_key
 from .compiler import resolve_providers
 from .compiler import run_session
-from .core import convert_to_numpy
-from .core import is_tensor
+from .ops.core import cap_to_32bit
+from .ops.core import convert_to_numpy
+from .ops.core import convert_to_tensor
+from .ops.core import is_tensor
 from .variable import assignment_count
 
 class _LeafSpec:
@@ -188,7 +190,7 @@ class Trainer(BaseTrainer):
         # Resolve and validate execution providers once up front before tracing.
         resolved_providers = resolve_providers()
         providers_key = provider_cache_key(resolved_providers)
-        arrays = [np.asarray(a) for a in tree.flatten(x)]
+        arrays = [convert_to_tensor(a) for a in tree.flatten(x)]
         sig_key = self._ort_signature(x, arrays, providers_key=providers_key)
         with self._ort_lock:
             bundle = self._ort_session_cache.get(sig_key)
@@ -228,7 +230,7 @@ class Trainer(BaseTrainer):
 
             def to_symbolic_input(v):
                 if is_tensor(v):
-                    return KerasTensor(v.shape, standardize_dtype(v.dtype))
+                    return KerasTensor(v.shape, cap_to_32bit(v.dtype))
                 return v
 
             data_batch = tree.map_structure(to_symbolic_input, data_batch)
@@ -321,6 +323,7 @@ class Trainer(BaseTrainer):
         use_cached_eval_dataset = kwargs.pop("_use_cached_eval_dataset", False)
         if kwargs:
             raise ValueError(f"Arguments not recognized: {kwargs}")
+        self._assert_compile_called("evaluate")
 
         if use_cached_eval_dataset:
             epoch_iterator = self._eval_epoch_iterator

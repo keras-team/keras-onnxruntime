@@ -16,6 +16,7 @@ keras/src/backend/common/variables_test.py::VariableInitializationTest::test_var
 keras/src/backend/torch/ops/nn_test.py::ConvVectorizedMapTest::test_vectorized_map_conv2d_channels_last
 keras/src/backend/torch/ops/nn_test.py::ConvVectorizedMapTest::test_vectorized_map_conv3d_channels_last
 keras/src/callbacks/remote_monitor_test.py::TerminateOnNaNTest::test_RemoteMonitorWithJsonPayload
+keras/src/initializers/constant_initializers_test.py::ConstantInitializersTest::test_constant_initializer_array_value
 keras/src/initializers/constant_initializers_test.py::ConstantInitializersTest::test_stft_initializer
 keras/src/layers/core/dense_test.py::DenseTest::test_gptq_kernel_packing
 keras/src/layers/core/dense_test.py::DenseTest::test_gptq_serialization
@@ -149,6 +150,7 @@ keras/src/layers/preprocessing/image_preprocessing/resizing_test.py::ResizingTes
 keras/src/layers/preprocessing/image_preprocessing/resizing_test.py::ResizingTest::test_resizing_basics_nearest_(true, false)_true_channels_first
 keras/src/layers/preprocessing/image_preprocessing/resizing_test.py::ResizingTest::test_resizing_basics_nearest_(true, false)_true_channels_last
 keras/src/layers/preprocessing/index_lookup_test.py::IndexLookupLayerTest::test_basics_string_vocab
+keras/src/layers/preprocessing/rescaling_test.py::RescalingTest::test_numpy_args
 keras/src/layers/preprocessing/stft_spectrogram_test.py::TestSpectrogram::test_exceptions
 keras/src/layers/preprocessing/stft_spectrogram_test.py::TestSpectrogram::test_numpy_integer_arguments
 keras/src/layers/preprocessing/stft_spectrogram_test.py::TestSpectrogram::test_spectrogram_basics
@@ -198,7 +200,9 @@ keras/src/losses/losses_test.py::SparseCategoricalCrossentropyTest::test_no_redu
 keras/src/losses/losses_test.py::SparseCategoricalCrossentropyTest::test_sample_weighted
 keras/src/losses/losses_test.py::SparseCategoricalCrossentropyTest::test_scalar_weighted
 keras/src/losses/losses_test.py::SparseCategoricalCrossentropyTest::test_unweighted
+keras/src/losses/losses_test.py::SparseCategoricalFocalCrossentropyTest::test_class_preserves_labels_with_low_precision_dtype_int64_max
 keras/src/losses/losses_test.py::SparseCategoricalFocalCrossentropyTest::test_gamma_zero_matches_weighted_sparse_crossentropy
+keras/src/losses/losses_test.py::SparseCategoricalFocalCrossentropyTest::test_out_of_range_ignore_class_int64_max
 keras/src/metrics/confusion_metrics_test.py::AUCTest::test_config
 keras/src/metrics/confusion_metrics_test.py::MultiAUCTest::test_label_weights
 keras/src/metrics/confusion_metrics_test.py::MultiAUCTest::test_manual_thresholds
@@ -297,6 +301,16 @@ keras/src/ops/image_test.py::ImageOpsCorrectnessTest::test_map_coordinates_((5,)
 keras/src/ops/image_test.py::ImageOpsCorrectnessTest::test_map_coordinates_((5,), (7,))_uint8_1_nearest
 keras/src/ops/image_test.py::ImageOpsCorrectnessTest::test_map_coordinates_((5,), (7,))_uint8_1_reflect
 keras/src/ops/image_test.py::ImageOpsCorrectnessTest::test_map_coordinates_((5,), (7,))_uint8_1_wrap
+keras/src/ops/image_test.py::ImageOpsCorrectnessTest::test_resize_dtype_bicubic_false_float64
+keras/src/ops/image_test.py::ImageOpsCorrectnessTest::test_resize_dtype_bicubic_true_float64
+keras/src/ops/image_test.py::ImageOpsCorrectnessTest::test_resize_dtype_bilinear_false_float64
+keras/src/ops/image_test.py::ImageOpsCorrectnessTest::test_resize_dtype_bilinear_true_float64
+keras/src/ops/image_test.py::ImageOpsCorrectnessTest::test_resize_dtype_lanczos3_false_float64
+keras/src/ops/image_test.py::ImageOpsCorrectnessTest::test_resize_dtype_lanczos3_true_float64
+keras/src/ops/image_test.py::ImageOpsCorrectnessTest::test_resize_dtype_lanczos5_false_float64
+keras/src/ops/image_test.py::ImageOpsCorrectnessTest::test_resize_dtype_lanczos5_true_float64
+keras/src/ops/image_test.py::ImageOpsCorrectnessTest::test_resize_dtype_nearest_false_float64
+keras/src/ops/image_test.py::ImageOpsCorrectnessTest::test_resize_dtype_nearest_true_float64
 keras/src/ops/linalg_test.py::LinalgOpsCorrectnessTest::test_eig
 keras/src/ops/math_test.py::MathDtypeTest::test_cdist_('bfloat16', 'float16')
 keras/src/ops/math_test.py::MathDtypeTest::test_cdist_('bfloat16', 'float32')
@@ -441,6 +455,19 @@ keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_categorical_crossentropy
 keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_celu
 keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_ctc_decode
 keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_ctc_loss
+keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_causal_different_lengths_true
+keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_none_1.0_(none, false)_true
+keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_none_1.0_(none, true)_true
+keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_none_1.0_(true, false)_true
+keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_none_none_(none, false)_true
+keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_none_none_(none, true)_true
+keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_none_none_(true, false)_true
+keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_true_1.0_(none, false)_true
+keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_true_1.0_(none, true)_true
+keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_true_1.0_(true, false)_true
+keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_true_none_(none, false)_true
+keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_true_none_(none, true)_true
+keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_true_none_(true, false)_true
 keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_glu
 keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_hard_shrink
 keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_hard_tanh
@@ -531,13 +558,30 @@ keras/src/ops/numpy_test.py::CbrtTest::test_serialization
 keras/src/ops/numpy_test.py::CbrtTest::test_symbolic_dynamic
 keras/src/ops/numpy_test.py::CbrtTest::test_symbolic_static
 keras/src/ops/numpy_test.py::HistogramTest::test_histogram_custom_bins
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_custom_bins_backend_agnostic
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_custom_bins_backend_specific
 keras/src/ops/numpy_test.py::HistogramTest::test_histogram_custom_range
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_custom_range_backend_agnostic
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_custom_range_backend_specific
 keras/src/ops/numpy_test.py::HistogramTest::test_histogram_default_args
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_default_args_backend_agnostic
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_default_args_backend_specific
 keras/src/ops/numpy_test.py::HistogramTest::test_histogram_float_input
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_float_input_backend_agnostic
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_float_input_backend_specific
 keras/src/ops/numpy_test.py::HistogramTest::test_histogram_large_values
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_large_values_backend_agnostic
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_large_values_backend_specific
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_predict_backend_agnostic_false
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_predict_backend_agnostic_true
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_predict_backend_specific_false
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_predict_backend_specific_true
 keras/src/ops/numpy_test.py::HistogramTest::test_histogram_predict_jit_compile_false
 keras/src/ops/numpy_test.py::HistogramTest::test_histogram_predict_jit_compile_true
 keras/src/ops/numpy_test.py::HistogramTest::test_histogram_values_on_edges
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_values_on_edges_backend_agnostic
+keras/src/ops/numpy_test.py::HistogramTest::test_histogram_values_on_edges_backend_specific
+keras/src/ops/numpy_test.py::MeanTest::test_low_precision_overflow
 keras/src/ops/numpy_test.py::NumPyTestRot90::test_3d_operations_axes_0_1
 keras/src/ops/numpy_test.py::NumPyTestRot90::test_3d_operations_axes_0_2
 keras/src/ops/numpy_test.py::NumPyTestRot90::test_3d_operations_axes_1_2
@@ -2866,6 +2910,9 @@ keras/src/random/random_test.py::RandomDTypeTest::test_gamma_bfloat16
 keras/src/random/random_test.py::RandomDTypeTest::test_gamma_float16
 keras/src/random/random_test.py::RandomDTypeTest::test_gamma_float32
 keras/src/random/seed_generator_test.py::SeedGeneratorTest::test_draw_seed_from_large_integer
+keras/src/saving/saving_api_test.py::LoadModelTests::test_basic_load_float64
+keras/src/saving/serialization_lib_test.py::SerializationLibTest::test_simple_objects
+keras/src/testing/op_test_case_test.py::CheckInputDtypesTest::test_capped_op_fails_only_in_explicit_x64
 keras/src/trainers/compile_utils_test.py::TestCompileLoss::test_single_output_case_with_crossentropy_loss
 keras/src/trainers/trainer_test.py::TestTrainer::test_evaluate_fixed_batch_dim_graph_matches_eager
 keras/src/trainers/trainer_test.py::TestTrainer::test_evaluate_flow_eager

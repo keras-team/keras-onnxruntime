@@ -2,37 +2,49 @@ import builtins
 import string
 
 import numpy as np
+from keras.src.backend import config
 from keras.src.backend.common import dtypes
 from keras.src.backend.common import standardize_dtype
 from keras.src.backend.common.backend_utils import canonicalize_axis
 from keras.src.backend.config import floatx
 
 from . import core
-from .compiler import tensor as tracing
+from ..compiler import tensor as tracing
 
 # Every op computes with NumPy for concrete inputs and records ONNX nodes when
 # any input is a symbolic `ONNXKerasTensor`.
 
 
 def _operand_dtype(x):
-    return standardize_dtype(x.dtype) if hasattr(x, "dtype") else type(x)
+    if hasattr(x, "dtype"):
+        return standardize_dtype(x.dtype)
+    if isinstance(x, (list, tuple)):
+        return standardize_dtype(core.convert_to_tensor(x).dtype)
+    return type(x)
 
 
 def _promote(*xs, force_float=False, int64_to_floatx=False):
-    """Keras promotion with explicit 64-bit tensor dtypes preserved."""
-    strong = [standardize_dtype(x.dtype) for x in xs if hasattr(x, "dtype")]
-    if len(strong) == len(xs) and len(set(strong)) == 1 and not force_float:
-        return strong[0]
-    args = [_operand_dtype(x) for x in xs] + ([float] if force_float else [])
-    dt = dtypes.result_type(*args)
-    if builtins.any(d in ("int64", "uint64", "float64") for d in strong):
-        if dt == "float32":
-            if not (int64_to_floatx and set(strong) == {"int64"}):
-                dt = "float64"
-        elif dt == "int32" and "int64" in strong:
-            dt = "int64"
-        elif dt == "uint32" and "uint64" in strong:
-            dt = "uint64"
+    """Keras promotion respecting `x64_mode` while keeping internal ONNX 64-bit shape tensors."""
+    del int64_to_floatx
+    if force_float and len(xs) == 1 and hasattr(xs[0], "dtype"):
+        dt = dtypes.promote_to_float_dtype(xs[0].dtype)
+    else:
+        args = [_operand_dtype(x) for x in xs] + ([float] if force_float else [])
+        dt = standardize_dtype(dtypes.result_type(*args))
+    if config.x64_mode() != "explicit_x64":
+        sym_64 = {
+            x.dtype
+            for x in xs
+            if tracing.is_symbolic(x)
+            and x.dtype in ("int64", "uint64", "float64")
+        }
+        if sym_64:
+            if "float64" in sym_64 or (force_float and sym_64):
+                return "float64"
+            if dt == "int32" and "int64" in sym_64:
+                return "int64"
+            if dt == "uint32" and "uint64" in sym_64:
+                return "uint64"
     return dt
 
 
@@ -81,8 +93,10 @@ def _axes(axis):
     return [int(axis)]
 
 
-def _sum_dtype(dtype):
+def _sum_dtype(dtype, symbolic=False):
     d = standardize_dtype(dtype)
+    if not symbolic:
+        d = core.cap_to_32bit(d)
     if d in ("bool", "int8", "int16"):
         return "int32"
     if d in ("uint8", "uint16"):
@@ -227,9 +241,13 @@ def _reduce(
     if keras_op in ("Mean", "Logsumexp"):
         out_dt = _promote(x, force_float=True, int64_to_floatx=True)
     elif keras_op == "Sum":
-        out_dt = _sum_dtype(x.dtype)
+        out_dt = _sum_dtype(x.dtype, symbolic=True)
     elif keras_op == "Prod":
-        out_dt = standardize_dtype(spec.dtype)
+        out_dt = (
+            core.cap_to_32bit(dtype)
+            if dtype is not None
+            else _sum_dtype(x.dtype, symbolic=True)
+        )
     else:
         out_dt = standardize_dtype(x.dtype)
 
@@ -582,7 +600,7 @@ def prod(x, axis=None, keepdims=False, dtype=None):
         return _reduce("ReduceProd", "Prod", x, axis, keepdims, dtype=dtype)
     arr = _as_eager_tensor(x)
     out_dt = (
-        standardize_dtype(dtype) if dtype is not None else _sum_dtype(arr.dtype)
+        core.cap_to_32bit(dtype) if dtype is not None else _sum_dtype(arr.dtype)
     )
     return np.asarray(
         np.prod(arr, axis=_np_axis(axis), keepdims=keepdims, dtype=out_dt),
@@ -684,7 +702,7 @@ def reshape(x, new_shape):
             tracing.ONNXKerasTensor(static, x_dtype),
             **attrs,
         )
-    return np.reshape(x, new_shape)
+    return np.reshape(_as_eager_tensor(x), new_shape)
 
 def broadcast_to(x, shape):
     dims = _unpack_dims(shape)
@@ -718,7 +736,7 @@ def broadcast_to(x, shape):
         static = [None if tracing.is_symbolic(d) else int(d) for d in dims]
         spec = tracing.ONNXKerasTensor(static, standardize_dtype(x_t.dtype))
         return tracing.emit("Expand", [x_t, _shape_tensor(dims)], spec)
-    return np.broadcast_to(x, shape)
+    return np.broadcast_to(_as_eager_tensor(x), shape)
 
 
 def broadcast_arrays(*args):
@@ -736,7 +754,7 @@ def broadcast_arrays(*args):
                 else tracing.as_input(t, standardize_dtype(t.dtype))
                 for t in tensors
             ]
-        z_list = [zeros_like(t, dtype="int64") for t in tensors]
+        z_list = [zeros_like(t, dtype="int32") for t in tensors]
         z_bcast = z_list[0]
         for z_i in z_list[1:]:
             z_bcast = add(z_bcast, z_i)
@@ -767,7 +785,7 @@ def transpose(x, axes=None):
         spec = tracing.keras_spec("numpy", "Transpose", x, axes=axes)
         attrs = {} if axes is None else {"perm": [a % x.ndim for a in axes]}
         return tracing.emit("Transpose", [x], spec, **attrs)
-    return np.transpose(x, axes)
+    return np.transpose(_as_eager_tensor(x), axes)
 
 def moveaxis(x, source, destination):
     if tracing.is_symbolic(x):
@@ -780,13 +798,13 @@ def moveaxis(x, source, destination):
         for dst, src in sorted(zip(dsts, srcs)):
             order.insert(dst, src)
         return transpose(x, order)
-    return np.moveaxis(x, source, destination)
+    return np.moveaxis(_as_eager_tensor(x), source, destination)
 
 def expand_dims(x, axis):
     if tracing.is_symbolic(x):
         spec = tracing.keras_spec("numpy", "ExpandDims", x, axis=axis)
         return tracing.emit("Unsqueeze", [x, tracing.constant(_axes(axis), "int64")], spec)
-    return np.expand_dims(x, axis)
+    return np.expand_dims(_as_eager_tensor(x), axis)
 
 def squeeze(x, axis=None):
     if tracing.is_symbolic(x):
@@ -798,7 +816,7 @@ def squeeze(x, axis=None):
         if axes is not None:
             inputs.append(tracing.constant(axes, "int64"))
         return tracing.emit("Squeeze", inputs, spec)
-    return np.squeeze(x, axis=_np_axis(axis))
+    return np.squeeze(_as_eager_tensor(x), axis=_np_axis(axis))
 
 def _canonicalize_einsum_equation(subscripts):
     """Materializes implicit `->` outputs and remaps labels to lowercase `a..z`."""
@@ -848,7 +866,7 @@ def einsum(subscripts, *operands, **kwargs):
     xs = [op if tracing.is_symbolic(op) else _as_eager_tensor(op) for op in operands]
     explicit_dtype = kwargs.pop("dtype", None)
     dtype = (
-        standardize_dtype(explicit_dtype)
+        core.cap_to_32bit(explicit_dtype)
         if explicit_dtype is not None
         else _contraction_dtype(*xs)
     )
@@ -975,14 +993,7 @@ def dot(x1, x2):
 def _as_tensors(xs):
     """Lists and Python scalars become arrays, so every item has a dtype."""
     return [
-        x
-        if hasattr(x, "dtype")
-        else (
-            _as_eager_tensor(x)
-            if isinstance(x, (bool, int, float))
-            else np.asarray(x)
-        )
-        for x in xs
+        x if tracing.is_symbolic(x) else _as_eager_tensor(x) for x in xs
     ]
 
 def _common_dtype(xs):
@@ -1046,7 +1057,7 @@ def split(x, indices_or_sections, axis=0):
             spec = tracing.ONNXKerasTensor(shape, x.dtype)
             parts.append(tracing.emit_slice(x, [start], [end], [axis], spec))
         return parts
-    return np.split(x, indices_or_sections, axis=axis)
+    return np.split(_as_eager_tensor(x), indices_or_sections, axis=axis)
 
 def tile(x, repeats):
     if tracing.is_symbolic(x):
@@ -1059,7 +1070,7 @@ def tile(x, repeats):
         elif len(repeats) > x.ndim:
             x = expand_dims(x, tuple(range(len(repeats) - x.ndim)))
         return tracing.emit("Tile", [x, tracing.constant(repeats, "int64")], spec)
-    return np.tile(x, repeats)
+    return np.tile(_as_eager_tensor(x), repeats)
 
 def repeat(x, repeats, axis=None):
     if tracing.is_symbolic(repeats):
@@ -1120,7 +1131,7 @@ def repeat(x, repeats, axis=None):
         if perm is not None:
             out = transpose(out, [perm.index(i) for i in range(len(perm))])
         return out
-    return np.repeat(x, repeats, axis=axis)
+    return np.repeat(_as_eager_tensor(x), repeats, axis=axis)
 
 def _trilu(x, k, upper):
     if tracing.any_symbolic(x, k):
@@ -1136,7 +1147,7 @@ def _trilu(x, k, upper):
             x_t,
             k=0 if tracing.is_symbolic(k) else int(k),
         )
-        k_in = reshape(tracing.as_input(k, "int64"), ())
+        k_in = tracing.as_int64_scalar(k)
         return tracing.emit("Trilu", [x_t, k_in], spec, upper=int(upper))
     arr = _as_eager_tensor(x)
     if arr.ndim < 1:
@@ -1149,6 +1160,19 @@ def triu(x, k=0):
 def tril(x, k=0):
     return _trilu(x, k, upper=False)
 
+def _scalar_range_bound(val, dtype):
+    t = tracing.as_input(val, dtype)
+    if tracing.is_symbolic(t):
+        if t.shape == ():
+            return t
+        return tracing.emit(
+            "Reshape",
+            [t, tracing.constant(np.zeros((0,), dtype="int64"), "int64")],
+            tracing.ONNXKerasTensor((), dtype),
+        )
+    return np.asarray(t, dtype=tracing.to_numpy_dtype(dtype)).reshape(())
+
+
 def arange(start, stop=None, step=None, dtype=None):
     if dtype is None:
         to_resolve = [start]
@@ -1157,8 +1181,10 @@ def arange(start, stop=None, step=None, dtype=None):
         if step is not None:
             to_resolve.append(step)
         dtype = _promote(*to_resolve)
+    elif dtype == "int64" and tracing.any_symbolic(start, stop, step):
+        dtype = "int64"
     else:
-        dtype = standardize_dtype(dtype)
+        dtype = core.cap_to_32bit(dtype)
     if stop is None:
         start, stop = 0, start
     if step is None:
@@ -1166,16 +1192,21 @@ def arange(start, stop=None, step=None, dtype=None):
     if not tracing.is_symbolic(step) and float(np.asarray(step)) == 0.0:
         raise ValueError("`step` in `arange` cannot be zero.")
     if tracing.any_symbolic(start, stop, step):
-        s_in = reshape(tracing.as_input(start, dtype), ())
-        e_in = reshape(tracing.as_input(stop, dtype), ())
-        d_in = reshape(tracing.as_input(step, dtype), ())
+        s_in = _scalar_range_bound(start, dtype)
+        e_in = _scalar_range_bound(stop, dtype)
+        d_in = _scalar_range_bound(step, dtype)
         return tracing.emit(
             "Range", [s_in, e_in, d_in], tracing.ONNXKerasTensor((None,), dtype)
         )
-    return np.arange(start, stop, step=step, dtype=dtype)
+    np_dt = tracing.to_numpy_dtype(dtype)
+    if "int" in dtype:
+        for bound in (start, stop, step):
+            if isinstance(bound, int):
+                np.array(bound, dtype=np_dt)
+    return np.arange(start, stop, step=step, dtype=np_dt)
 
 def full(shape, fill_value, dtype=None):
-    dtype = standardize_dtype(dtype or floatx())
+    dtype = core.cap_to_32bit(dtype or floatx())
     dims = _unpack_dims(shape)
     if tracing.any_symbolic(dims, fill_value):
         val = tracing.as_input(fill_value, dtype)
@@ -1183,7 +1214,9 @@ def full(shape, fill_value, dtype=None):
         return tracing.emit(
             "Expand", [val, _shape_tensor(dims)], tracing.ONNXKerasTensor(static, dtype)
         )
-    return np.full(dims, fill_value, dtype=dtype)
+    np_dt = tracing.to_numpy_dtype(dtype)
+    fill_arr = np.asarray(fill_value).astype(np_dt)
+    return np.full(dims, fill_arr, dtype=np_dt)
 
 def zeros(shape, dtype=None):
     return full(shape, 0, dtype=dtype or floatx())
@@ -1192,8 +1225,8 @@ def ones(shape, dtype=None):
     return full(shape, 1, dtype=dtype or floatx())
 
 def full_like(x, fill_value, dtype=None):
-    x_t = x if tracing.is_symbolic(x) else np.asarray(x)
-    dtype = standardize_dtype(dtype or x_t.dtype)
+    x_t = x if tracing.is_symbolic(x) else _as_eager_tensor(x)
+    dtype = core.cap_to_32bit(dtype or x_t.dtype)
     if tracing.any_symbolic(x_t, fill_value):
         val = tracing.as_input(fill_value, dtype)
         shape_t = (
@@ -1204,7 +1237,9 @@ def full_like(x, fill_value, dtype=None):
         return tracing.emit(
             "Expand", [val, shape_t], tracing.ONNXKerasTensor(x_t.shape, dtype)
         )
-    return np.full_like(x_t, fill_value, dtype=dtype)
+    np_dt = tracing.to_numpy_dtype(dtype)
+    fill_arr = np.asarray(fill_value).astype(np_dt)
+    return np.full_like(x_t, fill_arr, dtype=np_dt)
 
 def zeros_like(x, dtype=None):
     return full_like(x, 0, dtype=dtype)
@@ -1630,12 +1665,12 @@ def isfinite(x):
 
 
 def eye(N, M=None, k=0, dtype=None):
-    dt = standardize_dtype(dtype or floatx())
+    dt = tracing.to_numpy_dtype(core.cap_to_32bit(dtype or floatx()))
     return np.eye(int(N), None if M is None else int(M), k=int(k), dtype=dt)
 
 
 def identity(n, dtype=None):
-    dt = standardize_dtype(dtype or floatx())
+    dt = tracing.to_numpy_dtype(core.cap_to_32bit(dtype or floatx()))
     return np.identity(int(n), dtype=dt)
 
 
@@ -2116,7 +2151,7 @@ def sort(x, axis=-1):
             src = x
             ax = canonicalize_axis(int(axis), x.ndim)
         k = core.shape(src)[ax]
-        k_1d = reshape(tracing.as_input(k, "int64"), (1,))
+        k_1d = tracing.as_int64_1d(k)
         val_spec = tracing.ONNXKerasTensor(src.shape, src.dtype)
         idx_spec = tracing.ONNXKerasTensor(src.shape, "int64")
         values, _ = tracing.emit_multi(
@@ -2141,7 +2176,7 @@ def argsort(x, axis=-1):
             src = x
             ax = canonicalize_axis(int(axis), x.ndim)
         k = core.shape(src)[ax]
-        k_1d = reshape(tracing.as_input(k, "int64"), (1,))
+        k_1d = tracing.as_int64_1d(k)
         val_spec = tracing.ONNXKerasTensor(src.shape, src.dtype)
         idx_spec = tracing.ONNXKerasTensor(src.shape, "int64")
         _, indices = tracing.emit_multi(
@@ -2199,7 +2234,7 @@ def expm1(x):
 
 def _resolve_space_dtype(start, stop, dtype):
     if dtype is not None:
-        return standardize_dtype(dtype)
+        return core.cap_to_32bit(dtype)
     return standardize_dtype(
         dtypes.result_type(
             getattr(start, "dtype", type(start)),

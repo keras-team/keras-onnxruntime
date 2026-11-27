@@ -9,10 +9,14 @@ from keras.src.random.seed_generator import SeedGenerator  # noqa: F401
 from keras.src.random.seed_generator import draw_seed
 from keras.src.random.seed_generator import make_default_seed  # noqa: F401
 
-from . import core
-from . import numpy as numpy_ops
 from .compiler import tensor as tracing
-from .core import make_unimplemented_getattr
+from .ops import core
+from .ops import numpy as numpy_ops
+from .ops.core import make_unimplemented_getattr
+
+
+def seed_dtype():
+    return "int32"
 
 
 def _normalize_shape(shape):
@@ -64,7 +68,7 @@ def _symbolic_template(dims, dtype):
 
 
 def normal(shape, mean=0.0, stddev=1.0, dtype=None, seed=None):
-    dtype = standardize_dtype(dtype or floatx())
+    dtype = core.cap_to_32bit(dtype or floatx())
     if not is_float_dtype(dtype):
         raise ValueError(
             f"`normal` requires a floating point `dtype`, got {dtype}."
@@ -95,7 +99,7 @@ def normal(shape, mean=0.0, stddev=1.0, dtype=None, seed=None):
 
 
 def truncated_normal(shape, mean=0.0, stddev=1.0, dtype=None, seed=None):
-    dtype = standardize_dtype(dtype or floatx())
+    dtype = core.cap_to_32bit(dtype or floatx())
     if not is_float_dtype(dtype):
         raise ValueError(
             "`truncated_normal` requires a floating point `dtype`, "
@@ -109,7 +113,7 @@ def truncated_normal(shape, mean=0.0, stddev=1.0, dtype=None, seed=None):
         # Phi(-2) = 0.02275013194817921, Phi(2) = 0.9772498680518208,
         # Z = sqrt(2) * erfinv(2 * u - 1). Approximate erfinv via Winitzki
         # + two Halley/Newton steps in float32 for machine accuracy on [-2, 2].
-        from . import math as math_ops
+        from .ops import math as math_ops
 
         comp_dt = "float32" if dtype in ("bfloat16", "float16") else dtype
         u = uniform(
@@ -181,7 +185,7 @@ def truncated_normal(shape, mean=0.0, stddev=1.0, dtype=None, seed=None):
 
 
 def uniform(shape, minval=0.0, maxval=1.0, dtype=None, seed=None):
-    dtype = standardize_dtype(dtype or floatx())
+    dtype = core.cap_to_32bit(dtype or floatx())
     if not is_float_dtype(dtype):
         raise ValueError(
             f"`uniform` requires a floating point `dtype`, got {dtype}."
@@ -238,7 +242,7 @@ def _sanitize_multinomial_logits_2d(in_2d):
 
 
 def categorical(logits, num_samples, dtype="int32", seed=None):
-    dtype = standardize_dtype(dtype or "int32")
+    dtype = core.cap_to_32bit(dtype or "int32")
     if "int" not in dtype:
         raise ValueError(
             f"`categorical` requires an integer `dtype`, got {dtype}."
@@ -373,7 +377,7 @@ def categorical(logits, num_samples, dtype="int32", seed=None):
 
 
 def randint(shape, minval, maxval, dtype="int32", seed=None):
-    dtype = standardize_dtype(dtype or "int32")
+    dtype = core.cap_to_32bit(dtype or "int32")
     if "int" not in dtype:
         raise ValueError(f"`randint` requires an integer `dtype`, got {dtype}.")
     dims = numpy_ops._unpack_dims(shape)
@@ -385,7 +389,7 @@ def randint(shape, minval, maxval, dtype="int32", seed=None):
             lo_f, numpy_ops.multiply(u, numpy_ops.subtract(hi_f, lo_f))
         )
         clamp_dt = "uint64" if dtype == "uint64" else "int64"
-        floored = core.cast(numpy_ops.floor(scaled), clamp_dt)
+        floored = tracing.as_input(numpy_ops.floor(scaled), clamp_dt)
         hi_m1 = numpy_ops.subtract(
             tracing.as_input(maxval, clamp_dt), tracing.constant(1, clamp_dt)
         )

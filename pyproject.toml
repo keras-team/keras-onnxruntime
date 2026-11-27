@@ -42,7 +42,7 @@ kerashub = [
 ]
 
 [tool.setuptools.dynamic]
-version = {attr = "keras_onnxruntime.version.__version__"}
+version = {attr = "keras_onnxruntime.src.version.__version__"}
 
 [tool.pytest.ini_options]
 markers = [

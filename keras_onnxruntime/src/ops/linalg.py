@@ -6,7 +6,7 @@ from keras.src.backend.common.backend_utils import standardize_axis_for_numpy
 
 from . import core
 from . import numpy as numpy_ops
-from .compiler import tensor as tracing
+from ..compiler import tensor as tracing
 from .core import make_unimplemented_getattr
 
 
@@ -290,7 +290,7 @@ def slogdet(x):
             masked_abs = numpy_ops.where(
                 valid_rows, numpy_ops.abs(col_k), neg_one_c
             )
-            piv_i = core.cast(
+            piv_i = tracing.as_input(
                 numpy_ops.argmax(masked_abs, axis=1, keepdims=True), "int64"
             )
             piv_1d = numpy_ops.squeeze(piv_i, axis=1)

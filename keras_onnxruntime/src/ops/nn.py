@@ -4,6 +4,7 @@ import numpy as np
 import scipy.special
 from keras.src.backend.common import dtypes
 from keras.src.backend.common import is_float_dtype
+from keras.src.backend.common import standardize_data_format
 from keras.src.backend.common import standardize_dtype
 from keras.src.backend.common.backend_utils import canonicalize_axis
 from keras.src.backend.common.backend_utils import check_conv_input_channels
@@ -18,12 +19,11 @@ from keras.src.backend.common.backend_utils import (
 )
 from keras.src.backend.config import epsilon as backend_epsilon
 from keras.src.backend.config import floatx
-from keras.src.backend.config import standardize_data_format
 from keras.src.utils.argument_validation import standardize_tuple
 
 from . import core
 from . import numpy as numpy_ops
-from .compiler import tensor as tracing
+from ..compiler import tensor as tracing
 
 _SELU_ALPHA = 1.6732632423543772848170429916717
 _SELU_SCALE = 1.0507009873554804934193349852946
@@ -286,7 +286,7 @@ def one_hot(x, num_classes, axis=-1, dtype=None, sparse=False):
     depth = int(num_classes)
     if depth < 0:
         raise ValueError(f"`num_classes` must be non-negative, got {depth}.")
-    out_dtype = standardize_dtype(dtype or floatx())
+    out_dtype = core.cap_to_32bit(dtype or floatx())
     x_t = x if tracing.is_symbolic(x) else core.convert_to_tensor(x)
     out_rank = x_t.ndim + 1
     ax = canonicalize_axis(int(axis), out_rank)
@@ -581,16 +581,8 @@ def conv(
                 "`conv` with unknown kernel spatial dimensions is not "
                 "implemented yet."
             )
-        x_in = (
-            core.cast(x_t, out_dtype)
-            if tracing.is_symbolic(x_t)
-            else tracing.constant(x_t, out_dtype)
-        )
-        k_in = (
-            core.cast(k_t, out_dtype)
-            if tracing.is_symbolic(k_t)
-            else tracing.constant(k_t, out_dtype)
-        )
+        x_in = tracing.as_input(x_t, out_dtype)
+        k_in = tracing.as_input(k_t, out_dtype)
         x_nc = _to_channels_first(x_in, data_format)
         w_oik = (
             numpy_ops.transpose(k_in, w_perm)
@@ -774,16 +766,8 @@ def conv_transpose(
     )
 
     if tracing.any_symbolic(x_t, k_t):
-        x_in = (
-            core.cast(x_t, out_dtype)
-            if tracing.is_symbolic(x_t)
-            else tracing.constant(x_t, out_dtype)
-        )
-        k_in = (
-            core.cast(k_t, out_dtype)
-            if tracing.is_symbolic(k_t)
-            else tracing.constant(k_t, out_dtype)
-        )
+        x_in = tracing.as_input(x_t, out_dtype)
+        k_in = tracing.as_input(k_t, out_dtype)
         x_nc = _to_channels_first(x_in, data_format)
         w_iok = (
             numpy_ops.transpose(k_in, w_perm)
@@ -1312,7 +1296,10 @@ def dot_product_attention(
     flash_attention=None,
     attn_logits_soft_cap=None,
 ):
-    del flash_attention
+    if flash_attention:
+        raise ValueError(
+            "Flash attention is not supported in the onnxruntime backend."
+        )
     if attn_logits_soft_cap is not None:
         raise ValueError(
             "attn_logits_soft_cap is only supported for JAX on TPU. "

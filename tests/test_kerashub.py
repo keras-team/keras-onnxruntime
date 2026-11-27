@@ -323,3 +323,41 @@ with open(os.path.join(wdir, "jax_out.json"), "w") as f:
     np.testing.assert_allclose(ort_bert, np.asarray(jax_out["bert_logits"], "float32"), rtol=1e-4, atol=1e-4)
     np.testing.assert_allclose(ort_gemma, np.asarray(jax_out["gemma_logits"], "float32"), rtol=1e-4, atol=1e-4)
     np.testing.assert_array_equal(ort_gen, np.asarray(jax_out["gemma_gen"], "int32"))
+
+
+def test_kerashub_pluggable_backend_generate_hook_autodiscovery():
+    from keras.src.utils.module_utils import get_pluggable_backend_module
+    from keras_hub.src.utils.keras_utils import (
+        make_pluggable_backend_generate_function,
+    )
+
+    import keras_onnxruntime
+    from keras_onnxruntime.src import keras_hub as ort_kh_hook
+
+    mod = get_pluggable_backend_module("src.keras_hub", allow_missing=True)
+    assert mod is ort_kh_hook
+    assert hasattr(mod, "make_generate_function")
+    assert make_pluggable_backend_generate_function is not None
+
+    keras.utils.set_random_seed(505)
+    bb = keras_hub.models.GemmaBackbone(
+        vocabulary_size=32,
+        num_layers=1,
+        num_query_heads=2,
+        num_key_value_heads=1,
+        hidden_dim=16,
+        intermediate_dim=32,
+        head_dim=8,
+        dropout=0.0,
+    )
+    lm = keras_hub.models.GemmaCausalLM(backbone=bb, preprocessor=None)
+    lm.compile(sampler="greedy")
+    compiled_fn = lm.make_generate_function()
+    assert compiled_fn is not lm.generate_step
+    prompt = {
+        "token_ids": np.array([[2, 5, 9, 0, 0]], dtype="int32"),
+        "padding_mask": np.array([[1, 1, 1, 0, 0]], dtype="int32"),
+    }
+    out = lm.generate(prompt, stop_token_ids=None)
+    assert out["token_ids"].shape == (1, 5)
+    assert keras_onnxruntime.make_generate_function is not None

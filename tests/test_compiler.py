@@ -9,14 +9,14 @@ from keras import ops
 from keras.src import backend
 from keras.src.backend.common.symbolic_scope import in_symbolic_scope
 
-from keras_onnxruntime.src import nn as nn_ops
-from keras_onnxruntime.src import numpy as numpy_ops
 from keras_onnxruntime.src import ops as backend_ops
 from keras_onnxruntime.src import random as random_ops
 from keras_onnxruntime.src.compiler import build_model
 from keras_onnxruntime.src.compiler import build_session
 from keras_onnxruntime.src.compiler import placeholder
 from keras_onnxruntime.src.compiler import run_session
+from keras_onnxruntime.src.ops import nn as nn_ops
+from keras_onnxruntime.src.ops import numpy as numpy_ops
 
 from .tracing import run_graph
 from .tracing import run_traced
@@ -108,7 +108,8 @@ DTYPE_GUARDRAIL_OPS = {
     "cumsum": lambda a: ops.cumsum(a, axis=1),
     "pad": lambda a: ops.pad(a, 1),
     "conv": lambda a: ops.conv(
-        ops.expand_dims(a, 0), np.ones((2, 3, 2), dtype=a.dtype)
+        ops.expand_dims(a, 0),
+        ops.ones((2, 3, 2), dtype=a.dtype),
     ),
 }
 
@@ -492,7 +493,7 @@ def test_reduction_zero_overhead_and_axis_validation():
 
 
 @pytest.mark.parametrize(
-    "dtype", [d for d in DTYPES if d != "uint64"]
+    "dtype", [d for d in DTYPES if d not in ("int64", "uint64", "float64")]
 )
 def test_empty_and_nonempty_reduction_parity_across_dtypes(dtype):
     np_dt = ml_dtypes.bfloat16 if dtype == "bfloat16" else dtype
@@ -596,3 +597,39 @@ def test_multimodal_empty_branch_predict_matches_eager():
     np.testing.assert_array_equal(
         pred_full.astype("float32"), eager_full.astype("float32")
     )
+
+
+def test_keras_316_seed_dtype_x64_capping_overflow_and_float_promotion():
+    assert random_ops.seed_dtype() == "int32"
+    seed_gen = keras.random.SeedGenerator(42)
+    assert str(seed_gen.state.dtype) == "int32"
+    assert ops.convert_to_tensor(np.ones((2,), "float64")).dtype == np.float32
+    assert ops.convert_to_tensor(np.ones((2,), "int64")).dtype == np.int32
+    assert ops.convert_to_tensor(np.ones((2,), "uint64")).dtype == np.uint32
+    assert str(keras.Variable(np.ones((2,), "float64")).dtype) == "float32"
+    assert str(keras.Variable("ones", shape=(2,), dtype="float64").dtype) == "float32"
+
+    with pytest.raises(OverflowError):
+        ops.convert_to_tensor(300, dtype="int8")
+    with pytest.raises(OverflowError):
+        ops.convert_to_tensor(2**40)
+    with pytest.raises(OverflowError):
+        ops.arange(2**40, 2**40 + 3)
+
+    for fn in (ops.erf, ops.rsqrt):
+        for dt in ("bool", "int8", "int32", "int64"):
+            arr = np.array([1, 2], dtype=dt)
+            eager = np.asarray(fn(arr))
+            traced, _ = run_traced(fn, arr)
+            assert eager.dtype == np.float32 and traced[0].dtype == np.float32
+            np.testing.assert_allclose(traced[0], eager, rtol=1e-5, atol=1e-5)
+
+    uncompiled = keras.Sequential([keras.Input((3,)), keras.layers.Dense(2)])
+    with pytest.raises(ValueError, match="compile"):
+        uncompiled.evaluate(np.ones((2, 3), "float32"), np.ones((2, 2), "float32"))
+
+    vals, _ = run_traced(
+        lambda z: ops.top_k(z, 2), np.array([[3.0, 1.0, 2.0]], "float32")
+    )
+    np.testing.assert_allclose(vals[0], [[3.0, 2.0]])
+    np.testing.assert_array_equal(vals[1], [[0, 2]])

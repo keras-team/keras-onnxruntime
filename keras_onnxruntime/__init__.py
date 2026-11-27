@@ -1,4 +1,9 @@
-from keras_onnxruntime.version import __version__
+try:
+    import keras  # noqa: F401
+except ImportError:
+    pass
+
+from keras_onnxruntime.src.version import __version__
 
 
 def make_generate_function(model, generate_step, static_argnames=()):
