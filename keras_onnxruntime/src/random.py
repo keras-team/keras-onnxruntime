@@ -12,7 +12,6 @@ from keras.src.random.seed_generator import make_default_seed  # noqa: F401
 from .compiler import tensor as tracing
 from .ops import core
 from .ops import numpy as numpy_ops
-from .ops.core import make_unimplemented_getattr
 
 
 def seed_dtype():
@@ -476,6 +475,3 @@ def dropout(inputs, rate, noise_shape=None, seed=None):
     mask = np.broadcast_to(rng.uniform(size=resolved_shape) < keep_prob, arr.shape)
     scaled = (arr / np.array(keep_prob, dtype=arr.dtype)).astype(arr.dtype)
     return np.where(mask, scaled, np.zeros_like(arr))
-
-
-__getattr__ = make_unimplemented_getattr("random")

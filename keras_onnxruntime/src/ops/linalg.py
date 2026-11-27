@@ -7,7 +7,6 @@ from keras.src.backend.common.backend_utils import standardize_axis_for_numpy
 from . import core
 from . import numpy as numpy_ops
 from ..compiler import tensor as tracing
-from .core import make_unimplemented_getattr
 
 
 def _require_eager(op_name, *xs):
@@ -371,6 +370,3 @@ def jvp(fun, primals, tangents, has_aux=False):
     raise NotImplementedError(
         "`linalg.jvp` is not supported by the onnxruntime backend."
     )
-
-
-__getattr__ = make_unimplemented_getattr("linalg")

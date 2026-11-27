@@ -1162,19 +1162,3 @@ def gammainc(x1, x2):
     return scipy.special.gammainc(a1.astype(work_dt), a2.astype(work_dt)).astype(
         tracing.to_numpy_dtype(dt)
     )
-
-
-def lgamma(x):
-    if tracing.is_symbolic(x):
-        raise NotImplementedError(
-            "Symbolic `lgamma` is not implemented for the onnxruntime backend."
-        )
-    arr = core.convert_to_tensor(x)
-    dt = numpy_ops._promote(arr, force_float=True)
-    work_dt = np.float32 if dt in ("float16", "bfloat16") else tracing.to_numpy_dtype(dt)
-    return scipy.special.gammaln(arr.astype(work_dt)).astype(
-        tracing.to_numpy_dtype(dt)
-    )
-
-
-__getattr__ = core.make_unimplemented_getattr("math")

@@ -104,6 +104,9 @@ DTYPE_GUARDRAIL_OPS = {
     "einsum": lambda a: ops.einsum("ij,jk->ik", a, a),
     "where": lambda a: ops.where(a == a, a, a),
     "erf": ops.erf,
+    "arctan": ops.arctan,
+    "tan": ops.tan,
+    "arcsinh": ops.arcsinh,
     "argmax": lambda a: ops.argmax(a, axis=1),
     "cumsum": lambda a: ops.cumsum(a, axis=1),
     "pad": lambda a: ops.pad(a, 1),
@@ -158,6 +161,21 @@ def test_unsupported_traced_dtypes_and_arguments_name_op_and_dtype():
             placeholder((None, 4, 3), "float64"),
             np.ones((2, 3, 2), "float64"),
         )
+    for trig_fn, onnx_name in (
+        (ops.arctan, "Atan"),
+        (ops.tan, "Tan"),
+        (ops.sinh, "Sinh"),
+        (ops.cosh, "Cosh"),
+        (ops.arcsin, "Asin"),
+        (ops.arccos, "Acos"),
+        (ops.arcsinh, "Asinh"),
+        (ops.arccosh, "Acosh"),
+        (ops.arctanh, "Atanh"),
+    ):
+        with pytest.raises(
+            NotImplementedError, match=f"`{onnx_name}`.*float64"
+        ):
+            trig_fn(placeholder((None, 3), "float64"))
     with pytest.raises(NotImplementedError, match="`OneHot`.*int32"):
         tracing_mod.emit(
             "OneHot",
@@ -171,8 +189,9 @@ def test_unsupported_traced_dtypes_and_arguments_name_op_and_dtype():
 
     x = placeholder((None, 3), "float32")
     idx = placeholder((), "int32")
-    with pytest.raises(NotImplementedError, match="symbolic `repeats`"):
-        numpy_ops.repeat(x, idx, axis=1)
+    idx_1d = placeholder((3,), "int32")
+    with pytest.raises(NotImplementedError, match="non-scalar symbolic `repeats`"):
+        numpy_ops.repeat(x, idx_1d, axis=1)
     with pytest.raises(NotImplementedError, match="mode='wrap'"):
         numpy_ops.pad(x, 1, mode="wrap")
     with pytest.raises(NotImplementedError, match="symbolic `num_classes`"):
@@ -182,23 +201,21 @@ def test_unsupported_traced_dtypes_and_arguments_name_op_and_dtype():
 
 
 @pytest.mark.parametrize(
-    "module, mod_name",
+    "module",
     [
-        (numpy_ops, "numpy"),
-        (nn_ops, "nn"),
-        (random_ops, "random"),
-        (backend_ops.math, "math"),
-        (backend_ops.image, "image"),
-        (backend_ops.linalg, "linalg"),
-        (backend_ops.core, "core"),
+        numpy_ops,
+        nn_ops,
+        random_ops,
+        backend_ops.math,
+        backend_ops.image,
+        backend_ops.linalg,
+        backend_ops.core,
     ],
 )
-def test_missing_backend_op_raises_not_implemented_and_hides_dunders(
-    module, mod_name
-):
-    assert hasattr(module, "not_a_real_op")
-    with pytest.raises(NotImplementedError, match=f"{mod_name}.not_a_real_op"):
-        module.not_a_real_op(np.zeros((2, 2), "float32"))
+def test_missing_backend_op_raises_attribute_error_for_keras_fallbacks(module):
+    assert not hasattr(module, "not_a_real_op")
+    with pytest.raises(AttributeError):
+        _ = module.not_a_real_op
     assert not hasattr(module, "__not_a_real_dunder__")
 
 
@@ -633,3 +650,165 @@ def test_keras_316_seed_dtype_x64_capping_overflow_and_float_promotion():
     )
     np.testing.assert_allclose(vals[0], [[3.0, 2.0]])
     np.testing.assert_array_equal(vals[1], [[0, 2]])
+
+
+def test_secondary_ops_dynamic_tile_cumprod_cross_entropy_and_fp16_parity():
+    a = np.array([[1.5, -2.0, 3.0], [0.5, 4.0, -1.5]], "float32")
+    b = np.array([[0.5, 2.0, -1.0], [-1.5, 1.0, 2.5]], "float32")
+    nan_a = np.array([[1.0, np.nan, 3.0], [2.0, 4.0, np.nan]], "float32")
+
+    for fn, args in [
+        (ops.allclose, (a, a)),
+        (ops.hypot, (a, b)),
+        (ops.cbrt, (a,)),
+        (ops.angle, (a,)),
+        (ops.copysign, (a, b)),
+        (ops.arctan2, (a, b)),
+        (ops.cov, (a,)),
+        (ops.corrcoef, (a,)),
+        (lambda z: ops.diagonal(z, offset=1), (a,)),
+        (ops.trace, (a,)),
+        (lambda z: ops.roll(z, shift=-1, axis=1), (a,)),
+        (lambda z: ops.roll(z, shift=2), (a,)),
+        (lambda u, v: tuple(ops.meshgrid(u, v, indexing="xy")), (np.array([1.0, 2.0], "float32"), np.array([3.0, 4.0, 5.0], "float32"))),
+        (ops.empty_like, (a,)),
+        (ops.tan, (np.array([0.2, -0.4, 0.7], "float32"),)),
+        (ops.sinh, (a,)),
+        (ops.cosh, (a,)),
+        (ops.arcsin, (np.array([-0.5, 0.0, 0.5], "float32"),)),
+        (ops.arccos, (np.array([-0.5, 0.0, 0.5], "float32"),)),
+        (ops.arcsinh, (a,)),
+        (ops.arccosh, (np.array([1.2, 2.0, 3.5], "float32"),)),
+        (ops.arctanh, (np.array([-0.5, 0.0, 0.5], "float32"),)),
+        (ops.lgamma, (np.abs(a) + 0.25,)),
+        (lambda z: ops.nansum(z, axis=1), (nan_a,)),
+        (lambda z: ops.nanmean(z, axis=1), (nan_a,)),
+        (lambda z: ops.nancumprod(z, axis=1), (nan_a,)),
+        (lambda z: ops.cumprod(z, axis=1), (np.array([[2.0, 0.0, 3.0], [-1.0, 4.0, 2.0]], "float32"),)),
+        (lambda z: ops.cumprod(z, axis=0), (np.array([[2, 3, 4], [5, 0, 2], [3, 2, 1]], "int32"),)),
+        (lambda z: tuple(ops.array_split(z, 2, axis=0)), (np.arange(15, dtype="float32").reshape(5, 3),)),
+        (nn_ops.tanh, (a,)),
+        (ops.celu, (a,)),
+        (ops.softsign, (a,)),
+        (ops.sparse_sigmoid, (a,)),
+        (ops.glu, (np.arange(8, dtype="float32").reshape(2, 4),)),
+    ]:
+        eager = fn(*args)
+        traced, _ = run_traced(fn, *args)
+        eager_list = list(eager) if isinstance(eager, (list, tuple)) else [eager]
+        for got, exp in zip(traced, eager_list):
+            np.testing.assert_allclose(got, np.asarray(exp), rtol=1e-4, atol=1e-4)
+
+    # Constant [CLS] weight tiled by dynamic batch dimension + scalar symbolic repeat.
+    cls_tok = np.array([[[0.25, -0.5, 0.75, 1.25]]], "float32")
+    x_ph = placeholder((None, 2, 4), "float32")
+    rep_ph = placeholder((), "int32")
+    bsz = ops.shape(x_ph)[0]
+    cls_tiled = ops.tile(cls_tok, [bsz, 1, 1])
+    joined = ops.concatenate([cls_tiled, x_ph], axis=1)
+    rep_out = ops.repeat(joined, rep_ph, axis=1)
+    sess, in_names = build_session([x_ph, rep_ph], [joined, rep_out])
+    for batch_n, r_cnt in ((1, 2), (3, 3)):
+        feed_x = np.ones((batch_n, 2, 4), "float32") * 2.0
+        got_j, got_r = run_session(sess, in_names, [feed_x, np.int32(r_cnt)])
+        exp_j = np.concatenate([np.tile(cls_tok, (batch_n, 1, 1)), feed_x], axis=1)
+        np.testing.assert_allclose(got_j, exp_j, rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(got_r, np.repeat(exp_j, r_cnt, axis=1), rtol=1e-6, atol=1e-6)
+
+    # Cross-entropy ops (from_logits=True/False) + flash_attention validation.
+    logits = np.array([[2.0, -1.0, 0.5], [-0.5, 1.5, 0.0]], "float32")
+    probs = np.asarray(ops.softmax(logits, axis=-1))
+    onehot_t = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], "float32")
+    sparse_t = np.array([0, 1], "int32")
+    bin_t = np.array([[1.0, 0.0, 1.0], [0.0, 1.0, 0.0]], "float32")
+    sig_probs = np.asarray(ops.sigmoid(logits))
+
+    for ce_fn, ce_args in [
+        (lambda y, p: ops.categorical_crossentropy(y, p, from_logits=True), (onehot_t, logits)),
+        (lambda y, p: ops.categorical_crossentropy(y, p, from_logits=False), (onehot_t, probs)),
+        (lambda y, p: ops.sparse_categorical_crossentropy(y, p, from_logits=True), (sparse_t, logits)),
+        (lambda y, p: ops.sparse_categorical_crossentropy(y, p, from_logits=False), (sparse_t, probs)),
+        (lambda y, p: ops.binary_crossentropy(y, p, from_logits=True), (bin_t, logits)),
+        (lambda y, p: ops.binary_crossentropy(y, p, from_logits=False), (bin_t, sig_probs)),
+    ]:
+        exp_ce = np.asarray(ce_fn(*ce_args))
+        got_ce, _ = run_traced(ce_fn, *ce_args)
+        np.testing.assert_allclose(got_ce[0], exp_ce, rtol=1e-5, atol=1e-5)
+
+    q4 = np.ones((1, 2, 2, 4), "float32")
+    with pytest.raises(ValueError, match="Flash attention"):
+        ops.dot_product_attention(q4, q4, q4, flash_attention=True)
+
+    # Issue #20: float16 contractions accumulate in float32 on both eager and ONNX paths
+    # (in raw float16 accumulation, 2048.0 + 0.5 rounds back to 2048.0 on every step -> 2048.0 != 2560.0).
+    m1 = np.empty((2, 1025), dtype="float16")
+    m1[:, 0] = np.float16(2048.0)
+    m1[:, 1:] = np.float16(0.5)
+    m2 = np.ones((1025, 2), dtype="float16")
+    for op_fn in (
+        lambda u, v: ops.matmul(u, v),
+        lambda u, v: ops.einsum("bik,bkj->bij", u[None], v[None])[0],
+        lambda u, v: ops.tensordot(u, v, axes=1),
+        lambda u, v: ops.dot(u, v),
+    ):
+        eager_fp16 = np.asarray(op_fn(m1, m2))
+        traced_fp16, op_types = run_traced(op_fn, m1, m2)
+        ref_fp32 = (m1.astype("float32") @ m2.astype("float32")).astype("float16")
+        assert eager_fp16.dtype == np.float16 and traced_fp16[0].dtype == np.float16
+        np.testing.assert_array_equal(eager_fp16, ref_fp32)
+        np.testing.assert_array_equal(traced_fp16[0], ref_fp32)
+        assert "Cast" in op_types
+
+    # Mixed concrete + symbolic `roll` and `meshgrid`.
+    concrete_vec = np.array([10.0, 20.0, 30.0, 40.0], "float32")
+    shift_ph = placeholder((), "int32")
+    rolled_sym = ops.roll(concrete_vec, shift_ph, axis=0)
+    roll_sess, roll_in = build_session([shift_ph], [rolled_sym])
+    (got_roll,) = run_session(roll_sess, roll_in, [np.int32(2)])
+    np.testing.assert_array_equal(got_roll, np.roll(concrete_vec, 2, axis=0))
+
+    sym_axis = placeholder((None,), "float32")
+    gx_sym, gy_sym = ops.meshgrid(sym_axis, concrete_vec, indexing="xy")
+    mg_sess, mg_in = build_session([sym_axis], [gx_sym, gy_sym])
+    feed_ax = np.array([1.0, 2.0, 3.0], "float32")
+    got_gx, got_gy = run_session(mg_sess, mg_in, [feed_ax])
+    exp_gx, exp_gy = np.meshgrid(feed_ax, concrete_vec, indexing="xy")
+    np.testing.assert_array_equal(got_gx, exp_gx)
+    np.testing.assert_array_equal(got_gy, exp_gy)
+
+    # `trunc` preserves non-float dtypes (int*, uint*, bool) on eager & traced.
+    for dt_name, vals in (
+        ("int32", [-3, 0, 5]),
+        ("int8", [-2, 4, 7]),
+        ("uint8", [0, 3, 9]),
+        ("bool", [True, False, True]),
+    ):
+        arr_in = np.array(vals, dtype=dt_name)
+        eager_tr = np.asarray(ops.trunc(arr_in))
+        (traced_tr,), _ = run_traced(ops.trunc, arr_in)
+        assert eager_tr.dtype == np.dtype(dt_name)
+        assert traced_tr.dtype == np.dtype(dt_name)
+        np.testing.assert_array_equal(eager_tr, arr_in)
+        np.testing.assert_array_equal(traced_tr, arr_in)
+
+    # Low-precision cross-entropy at exact 0.0 / 1.0 probability boundaries.
+    for lp_dt in (np.float16, ml_dtypes.bfloat16):
+        b_tgt = np.array([1.0, 0.0], dtype=lp_dt)
+        b_out = np.array([1.0, 0.0], dtype=lp_dt)
+        c_tgt = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=lp_dt)
+        c_out = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=lp_dt)
+        s_tgt = np.array([0, 1], dtype="int32")
+        for fn_lp, args_lp in (
+            (lambda y, p: ops.binary_crossentropy(y, p, from_logits=False), (b_tgt, b_out)),
+            (lambda y, p: ops.categorical_crossentropy(y, p, from_logits=False), (c_tgt, c_out)),
+            (lambda y, p: ops.sparse_categorical_crossentropy(y, p, from_logits=False), (s_tgt, c_out)),
+        ):
+            eager_lp = np.asarray(fn_lp(*args_lp))
+            (traced_lp,), _ = run_traced(fn_lp, *args_lp)
+            assert eager_lp.dtype == np.dtype(lp_dt)
+            assert traced_lp.dtype == np.dtype(lp_dt)
+            assert np.all(np.isfinite(eager_lp.astype("float32")))
+            assert np.all(np.isfinite(traced_lp.astype("float32")))
+            np.testing.assert_allclose(
+                traced_lp.astype("float32"), 0.0, atol=1e-3
+            )

@@ -857,10 +857,10 @@ def matmul(x1, x2):
     dt = _contraction_dtype(x1, x2)
     if tracing.any_symbolic(x1, x2):
         return _binary("MatMul", "Matmul", x1, x2, dtype=dt)
-    exec_dt = "float32" if dt == "bfloat16" else dt
+    exec_dt = "float32" if dt in ("float16", "bfloat16") else dt
     return np.matmul(
         np.asarray(x1, dtype=exec_dt), np.asarray(x2, dtype=exec_dt)
-    ).astype(dt)
+    ).astype(tracing.to_numpy_dtype(dt))
 
 def einsum(subscripts, *operands, **kwargs):
     xs = [op if tracing.is_symbolic(op) else _as_eager_tensor(op) for op in operands]
@@ -876,10 +876,10 @@ def einsum(subscripts, *operands, **kwargs):
         spec = tracing.ONNXKerasTensor(spec.shape, dtype)
         inputs = [tracing.as_input(op, dtype) for op in xs]
         return tracing.emit("Einsum", inputs, spec, equation=equation)
-    exec_dt = "float32" if dtype == "bfloat16" else dtype
+    exec_dt = "float32" if dtype in ("float16", "bfloat16") else dtype
     return np.einsum(
         subscripts, *[np.asarray(op, dtype=exec_dt) for op in xs], **kwargs
-    ).astype(dtype)
+    ).astype(tracing.to_numpy_dtype(dtype))
 
 def _validate_tensordot_axes(axes, ndim1, ndim2):
     if isinstance(axes, (int, np.integer)):
@@ -951,12 +951,12 @@ def tensordot(x1, x2, axes=2):
         equation = f"{''.join(sub1)},{''.join(sub2)}->{''.join(out_sub)}"
         inputs = [tracing.as_input(x1_t, dtype), tracing.as_input(x2_t, dtype)]
         return tracing.emit("Einsum", inputs, spec, equation=equation)
-    exec_dt = "float32" if dtype == "bfloat16" else dtype
+    exec_dt = "float32" if dtype in ("float16", "bfloat16") else dtype
     return np.tensordot(
         np.asarray(x1_t, dtype=exec_dt),
         np.asarray(x2_t, dtype=exec_dt),
         axes=(axes_a, axes_b),
-    ).astype(dtype)
+    ).astype(tracing.to_numpy_dtype(dtype))
 
 def dot(x1, x2):
     x1_t = x1 if tracing.is_symbolic(x1) else _as_eager_tensor(x1)
@@ -985,10 +985,10 @@ def dot(x1, x2):
                 )
             return tensordot(x1_t, x2_t, axes=1)
         return tensordot(x1_t, x2_t, axes=([-1], [-2]))
-    exec_dt = "float32" if dtype == "bfloat16" else dtype
+    exec_dt = "float32" if dtype in ("float16", "bfloat16") else dtype
     return np.dot(
         np.asarray(x1_t, dtype=exec_dt), np.asarray(x2_t, dtype=exec_dt)
-    ).astype(dtype)
+    ).astype(tracing.to_numpy_dtype(dtype))
 
 def _as_tensors(xs):
     """Lists and Python scalars become arrays, so every item has a dtype."""
@@ -1060,24 +1060,71 @@ def split(x, indices_or_sections, axis=0):
     return np.split(_as_eager_tensor(x), indices_or_sections, axis=axis)
 
 def tile(x, repeats):
-    if tracing.is_symbolic(x):
-        spec = tracing.keras_spec("numpy", "Tile", x, repeats=repeats)
-        repeats = [int(r) for r in np.atleast_1d(repeats)]
-        # `Tile` wants one repeat per dimension. NumPy pads the shorter of
-        # the two on the left with ones.
-        if len(repeats) < x.ndim:
-            repeats = [1] * (x.ndim - len(repeats)) + repeats
-        elif len(repeats) > x.ndim:
-            x = expand_dims(x, tuple(range(len(repeats) - x.ndim)))
-        return tracing.emit("Tile", [x, tracing.constant(repeats, "int64")], spec)
+    if tracing.any_symbolic(x, repeats):
+        rep_items = _unpack_dims(repeats)
+        x_t = x if tracing.is_symbolic(x) else _as_eager_tensor(x)
+        x_dt = standardize_dtype(x_t.dtype)
+        x_sym = x_t if tracing.is_symbolic(x_t) else tracing.as_input(x_t, x_dt)
+        if len(rep_items) < x_sym.ndim:
+            rep_items = [1] * (x_sym.ndim - len(rep_items)) + rep_items
+        elif len(rep_items) > x_sym.ndim:
+            x_sym = expand_dims(x_sym, tuple(range(len(rep_items) - x_sym.ndim)))
+        out_shape = []
+        for in_d, r in zip(x_sym.shape, rep_items):
+            if not tracing.is_symbolic(r) and int(r) == 0:
+                out_shape.append(0)
+            elif in_d is None or tracing.is_symbolic(r):
+                out_shape.append(None)
+            else:
+                out_shape.append(in_d * int(r))
+        return tracing.emit(
+            "Tile",
+            [x_sym, _shape_tensor(rep_items)],
+            tracing.ONNXKerasTensor(out_shape, x_dt),
+        )
     return np.tile(_as_eager_tensor(x), repeats)
 
 def repeat(x, repeats, axis=None):
     if tracing.is_symbolic(repeats):
-        raise NotImplementedError(
-            "`repeat` with symbolic `repeats` is not implemented yet for "
-            "the onnxruntime backend."
+        if repeats.ndim != 0:
+            raise NotImplementedError(
+                "`repeat` with non-scalar symbolic `repeats` is not "
+                "implemented yet for the onnxruntime backend."
+            )
+        x_t = x if tracing.is_symbolic(x) else _as_eager_tensor(x)
+        x_dt = standardize_dtype(x_t.dtype)
+        x_sym = x_t if tracing.is_symbolic(x_t) else tracing.as_input(x_t, x_dt)
+        if axis is None:
+            x_sym, ax = reshape(x_sym, (-1,)), 0
+        else:
+            ax = canonicalize_axis(int(axis), x_sym.ndim)
+        perm = None
+        if ax != x_sym.ndim - 1:
+            perm = [i for i in range(x_sym.ndim) if i != ax] + [ax]
+            x_sym = transpose(x_sym, perm)
+        tile_reps = [1] * x_sym.ndim + [repeats]
+        tiled = tile(expand_dims(x_sym, -1), tile_reps)
+        dims = tracing.emit_shape(x_sym)
+        last_dim = core.slice(dims, [x_sym.ndim - 1], [1])
+        scaled = tracing.emit(
+            "Mul", [last_dim, tracing.as_int64_1d(repeats)], last_dim
         )
+        target = (
+            scaled
+            if x_sym.ndim == 1
+            else concatenate([core.slice(dims, [0], [x_sym.ndim - 1]), scaled])
+        )
+        out_shape = list(x_sym.shape)
+        out_shape[-1] = None
+        out = tracing.emit(
+            "Reshape",
+            [tiled, target],
+            tracing.ONNXKerasTensor(out_shape, x_dt),
+            allowzero=1,
+        )
+        if perm is not None:
+            out = transpose(out, [perm.index(i) for i in range(len(perm))])
+        return out
     if tracing.is_symbolic(x):
         # Keras shape inference only understands plain ints and lists.
         repeats = np.asarray(repeats).tolist()
@@ -1531,6 +1578,88 @@ def cumsum(x, axis=None, dtype=None):
     return np.asarray(np.cumsum(arr, axis=_np_axis(axis), dtype=out_dtype), dtype=out_dtype)
 
 
+def cumprod(x, axis=None, dtype=None):
+    if tracing.is_symbolic(x):
+        out_dtype = (
+            core.cap_to_32bit(x.dtype)
+            if dtype is None
+            else core.cap_to_32bit(dtype)
+        )
+        if out_dtype == "bool":
+            out_dtype = "int32"
+        x_in = (
+            core.cast(x, out_dtype)
+            if standardize_dtype(x.dtype) != out_dtype
+            else x
+        )
+        if axis is None:
+            src = reshape(x_in, (-1,))
+            ax = 0
+        else:
+            src = x_in
+            ax = canonicalize_axis(int(axis), x_in.ndim)
+        src_0 = moveaxis(src, ax, 0) if ax != 0 else src
+        n_static = src_0.shape[0]
+        if n_static is not None and n_static <= 1:
+            return src
+        n_rt = (
+            tracing.constant(n_static, "int64")
+            if n_static is not None
+            else core.shape(src_0)[0]
+        )
+        tail_dims = [
+            src_0.shape[i]
+            if src_0.shape[i] is not None
+            else core.shape(src_0)[i]
+            for i in range(1, src_0.ndim)
+        ]
+        acc_init = ones([1, *tail_dims], dtype=out_dtype)
+        buf_init = ones_like(src_0, dtype=out_dtype)
+        if n_static is not None:
+            trip_count = tracing.constant(builtins.max(0, n_static), "int64")
+            c0 = tracing.constant(n_static > 0, "bool")
+        else:
+            trip_count = maximum(tracing.constant(0, "int64"), n_rt)
+            c0 = greater(trip_count, tracing.constant(0, "int64"))
+        zeros_tail = [0] * (src_0.ndim - 1)
+        elem_spec = tracing.ONNXKerasTensor((1, *src_0.shape[1:]), out_dtype)
+
+        def _step(iter_ph, cond_ph, state):
+            acc_cur, buf_cur = state
+            elem = tracing.emit_slice(
+                src_0,
+                [iter_ph],
+                [add(iter_ph, tracing.constant(1, "int64"))],
+                [0],
+                elem_spec,
+            )
+            acc_next = multiply(acc_cur, elem)
+            buf_next = core.slice_update(
+                buf_cur, [iter_ph, *zeros_tail], acc_next
+            )
+            return cond_ph, (acc_next, buf_next)
+
+        _, out_0 = core._emit_loop(
+            trip_count, c0, (acc_init, buf_init), _step, "cumprod_body"
+        )
+        out_0.shape = src_0.shape
+        return moveaxis(out_0, 0, ax) if ax != 0 else out_0
+
+    arr = _as_eager_tensor(x)
+    out_dtype = (
+        core.cap_to_32bit(arr.dtype)
+        if dtype is None
+        else core.cap_to_32bit(dtype)
+    )
+    if out_dtype == "bool":
+        out_dtype = "int32"
+    exec_dt = "float32" if out_dtype == "bfloat16" else out_dtype
+    return np.asarray(
+        np.cumprod(arr.astype(exec_dt, copy=False), axis=_np_axis(axis), dtype=exec_dt),
+        dtype=tracing.to_numpy_dtype(out_dtype),
+    )
+
+
 def divide_no_nan(x1, x2):
     if tracing.any_symbolic(x1, x2):
         dt = _promote(x1, x2, force_float=True)
@@ -1871,6 +2000,7 @@ def bitwise_not(x):
 
 
 invert = bitwise_not
+bitwise_invert = bitwise_not
 
 
 def bitwise_left_shift(x1, x2):
@@ -2393,4 +2523,485 @@ def slogdet(x):
     return linalg_ops.slogdet(x)
 
 
-__getattr__ = core.make_unimplemented_getattr("numpy")
+def conjugate(x):
+    return copy(x)
+
+
+conj = conjugate
+
+
+def real(x):
+    return copy(x)
+
+
+def imag(x):
+    x_t = x if tracing.is_symbolic(x) else _as_eager_tensor(x)
+    return zeros_like(x_t)
+
+
+def isreal(x):
+    x_t = x if tracing.is_symbolic(x) else _as_eager_tensor(x)
+    return full_like(x_t, True, dtype="bool")
+
+
+def isposinf(x):
+    if tracing.is_symbolic(x):
+        dt = standardize_dtype(x.dtype)
+        if "float" not in dt:
+            return full_like(x, False, dtype="bool")
+        return logical_and(isinf(x), greater(x, tracing.constant(0, dt)))
+    return np.asarray(np.isposinf(_as_eager_tensor(x)), dtype=bool)
+
+
+def isneginf(x):
+    if tracing.is_symbolic(x):
+        dt = standardize_dtype(x.dtype)
+        if "float" not in dt:
+            return full_like(x, False, dtype="bool")
+        return logical_and(isinf(x), less(x, tracing.constant(0, dt)))
+    return np.asarray(np.isneginf(_as_eager_tensor(x)), dtype=bool)
+
+
+def trunc(x):
+    if tracing.is_symbolic(x):
+        dt = standardize_dtype(x.dtype)
+        if "float" not in dt:
+            return tracing.emit(
+                "Identity", [x], tracing.ONNXKerasTensor(x.shape, dt)
+            )
+        return where(less(x, tracing.constant(0, dt)), ceil(x), floor(x))
+    arr = _as_eager_tensor(x)
+    dt = standardize_dtype(arr.dtype)
+    if "float" not in dt:
+        return np.array(arr, copy=True)
+    w_dt = "float32" if dt == "bfloat16" else dt
+    return np.trunc(arr.astype(w_dt, copy=False)).astype(
+        tracing.to_numpy_dtype(dt)
+    )
+
+
+def signbit(x):
+    if tracing.is_symbolic(x):
+        dt = standardize_dtype(x.dtype)
+        if dt == "bool" or dt.startswith("uint"):
+            return full_like(x, False, dtype="bool")
+        if "int" in dt:
+            return less(x, tracing.constant(0, dt))
+        w_dt = "float32" if dt in ("float16", "bfloat16") else dt
+        x_w = core.cast(x, w_dt) if dt != w_dt else x
+        zero = tracing.constant(0.0, w_dt)
+        return logical_or(
+            less(x_w, zero),
+            logical_and(equal(x_w, zero), less(reciprocal(x_w), zero)),
+        )
+    arr = _as_eager_tensor(x)
+    if arr.dtype == np.bool_ or standardize_dtype(arr.dtype).startswith("uint"):
+        return np.zeros(arr.shape, dtype=bool)
+    return np.asarray(np.signbit(arr), dtype=bool)
+
+
+def _safe_trig_unary(onnx_op, np_fn, x):
+    if tracing.is_symbolic(x):
+        dt = _promote(x, force_float=True)
+        spec = tracing.ONNXKerasTensor(x.shape, dt)
+        return tracing.emit(onnx_op, [tracing.as_input(x, dt)], spec)
+    arr = _as_eager_tensor(x)
+    dt = _promote(arr, force_float=True)
+    w_dt = "float32" if dt in ("float16", "bfloat16") else dt
+    return np_fn(arr.astype(w_dt, copy=False)).astype(
+        tracing.to_numpy_dtype(dt)
+    )
+
+
+def arctan(x):
+    return _safe_trig_unary("Atan", np.arctan, x)
+
+
+def tan(x):
+    return _safe_trig_unary("Tan", np.tan, x)
+
+
+def sinh(x):
+    return _safe_trig_unary("Sinh", np.sinh, x)
+
+
+def cosh(x):
+    return _safe_trig_unary("Cosh", np.cosh, x)
+
+
+def arcsin(x):
+    return _safe_trig_unary("Asin", np.arcsin, x)
+
+
+def arccos(x):
+    return _safe_trig_unary("Acos", np.arccos, x)
+
+
+def arcsinh(x):
+    return _safe_trig_unary("Asinh", np.arcsinh, x)
+
+
+def arccosh(x):
+    return _safe_trig_unary("Acosh", np.arccosh, x)
+
+
+def arctanh(x):
+    return _safe_trig_unary("Atanh", np.arctanh, x)
+
+
+def arctan2(x1, x2):
+    if tracing.any_symbolic(x1, x2):
+        dt = _promote(x1, x2, force_float=True)
+        w_dt = "float32" if dt in ("float16", "bfloat16") else dt
+        y0 = tracing.as_input(x1, w_dt)
+        x0 = tracing.as_input(x2, w_dt)
+        y_f, x_f = broadcast_arrays(y0, x0)
+        zero = tracing.constant(0.0, w_dt)
+        pi_c = tracing.constant(float(np.pi), w_dt)
+        half_pi = tracing.constant(float(np.pi / 2.0), w_dt)
+        q_pi = tracing.constant(float(np.pi / 4.0), w_dt)
+        three_q_pi = tracing.constant(float(3.0 * np.pi / 4.0), w_dt)
+
+        safe_x = where(equal(x_f, zero), tracing.constant(1.0, w_dt), x_f)
+        base = arctan(divide(y_f, safe_x))
+        y_neg = signbit(y_f)
+        x_neg = signbit(x_f)
+
+        out = where(
+            greater(x_f, zero),
+            base,
+            where(
+                less(x_f, zero),
+                where(y_neg, subtract(base, pi_c), add(base, pi_c)),
+                where(
+                    greater(y_f, zero),
+                    half_pi,
+                    where(
+                        less(y_f, zero),
+                        negative(half_pi),
+                        where(
+                            x_neg,
+                            where(y_neg, negative(pi_c), pi_c),
+                            where(
+                                y_neg,
+                                tracing.constant(-0.0, w_dt),
+                                zero,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        both_inf = logical_and(isinf(y_f), isinf(x_f))
+        inf_angle = where(
+            greater(x_f, zero),
+            where(y_neg, negative(q_pi), q_pi),
+            where(y_neg, negative(three_q_pi), three_q_pi),
+        )
+        out = where(both_inf, inf_angle, out)
+        any_nan = logical_or(isnan(y_f), isnan(x_f))
+        out = where(any_nan, tracing.constant(np.nan, w_dt), out)
+        return out if w_dt == dt else core.cast(out, dt)
+
+    y_arr = _as_eager_tensor(x1)
+    x_arr = _as_eager_tensor(x2)
+    dt = _promote(y_arr, x_arr, force_float=True)
+    w_dt = "float32" if dt in ("float16", "bfloat16") else dt
+    return np.arctan2(
+        np.asarray(y_arr, dtype=w_dt), np.asarray(x_arr, dtype=w_dt)
+    ).astype(tracing.to_numpy_dtype(dt))
+
+
+def array_split(x, indices_or_sections, axis=0):
+    if tracing.is_symbolic(x):
+        if np.ndim(indices_or_sections) > 0:
+            return split(x, indices_or_sections, axis=axis)
+        sections = int(indices_or_sections)
+        if sections <= 0:
+            raise ValueError("number sections must be larger than 0.")
+        ax = canonicalize_axis(int(axis), x.ndim)
+        n_static = x.shape[ax]
+        if n_static is not None:
+            q, r = divmod(n_static, sections)
+            sizes = [q + 1] * r + [q] * (sections - r)
+            parts = []
+            cur = 0
+            for sz in sizes:
+                shape = list(x.shape)
+                shape[ax] = sz
+                parts.append(
+                    tracing.emit_slice(
+                        x,
+                        [cur],
+                        [cur + sz],
+                        [ax],
+                        tracing.ONNXKerasTensor(shape, x.dtype),
+                    )
+                )
+                cur += sz
+            return parts
+        dim = core.shape(x)[ax]
+        sec_c = tracing.constant(sections, "int64")
+        q = floor_divide(dim, sec_c)
+        r = mod(dim, sec_c)
+        parts = []
+        for i in range(sections):
+            i_c = tracing.constant(i, "int64")
+            start_i = add(multiply(i_c, q), minimum(i_c, r))
+            ip1_c = tracing.constant(i + 1, "int64")
+            end_i = add(multiply(ip1_c, q), minimum(ip1_c, r))
+            shape = list(x.shape)
+            shape[ax] = None
+            parts.append(
+                tracing.emit_slice(
+                    x,
+                    [start_i],
+                    [end_i],
+                    [ax],
+                    tracing.ONNXKerasTensor(shape, x.dtype),
+                )
+            )
+        return parts
+    return list(np.array_split(_as_eager_tensor(x), indices_or_sections, axis=axis))
+
+
+def diagonal(x, offset=0, axis1=0, axis2=1):
+    offset = int(offset)
+    if tracing.is_symbolic(x):
+        if x.ndim < 2:
+            raise ValueError(
+                "`diagonal` requires an array of at least two dimensions, "
+                f"but `x` is of shape {x.shape}."
+            )
+        ax1 = canonicalize_axis(int(axis1), x.ndim)
+        ax2 = canonicalize_axis(int(axis2), x.ndim)
+        if ax1 == ax2:
+            raise ValueError(
+                "`axis1` and `axis2` cannot be the same. "
+                f"Received: axis1={axis1}, axis2={axis2}"
+            )
+        spec = tracing.keras_spec(
+            "numpy", "Diagonal", x, offset=offset, axis1=ax1, axis2=ax2
+        )
+        y = moveaxis(x, (ax1, ax2), (-2, -1))
+        sh = core.shape(y)
+        m = sh[-2]
+        n = sh[-1]
+        zero64 = tracing.constant(0, "int64")
+        if offset >= 0:
+            off_c = tracing.constant(offset, "int64")
+            k_len = maximum(zero64, minimum(m, subtract(n, off_c)))
+            i_idx = arange(0, k_len, 1, dtype="int64")
+            j_idx = add(i_idx, off_c)
+        else:
+            abs_off = tracing.constant(-offset, "int64")
+            k_len = maximum(zero64, minimum(subtract(m, abs_off), n))
+            j_idx = arange(0, k_len, 1, dtype="int64")
+            i_idx = add(j_idx, abs_off)
+        lin_idx = add(multiply(i_idx, n), j_idx)
+        mn = multiply(m, n)
+        if x.ndim == 2:
+            flat_shape = tracing.as_int64_1d(mn)
+            flat_spec_dim = (
+                None
+                if (y.shape[0] is None or y.shape[1] is None)
+                else y.shape[0] * y.shape[1]
+            )
+            y_flat = tracing.emit(
+                "Reshape",
+                [y, flat_shape],
+                tracing.ONNXKerasTensor((flat_spec_dim,), x.dtype),
+            )
+            return tracing.emit("Gather", [y_flat, lin_idx], spec, axis=0)
+        batch_parts = [tracing.as_int64_1d(sh[d]) for d in range(x.ndim - 2)]
+        flat_shape = tracing.emit(
+            "Concat",
+            batch_parts + [tracing.as_int64_1d(mn)],
+            tracing.ONNXKerasTensor((x.ndim - 1,), "int64"),
+            axis=0,
+        )
+        flat_spec_dim = (
+            None
+            if (y.shape[-2] is None or y.shape[-1] is None)
+            else y.shape[-2] * y.shape[-1]
+        )
+        y_flat = tracing.emit(
+            "Reshape",
+            [y, flat_shape],
+            tracing.ONNXKerasTensor((*y.shape[:-2], flat_spec_dim), x.dtype),
+        )
+        return tracing.emit("Gather", [y_flat, lin_idx], spec, axis=x.ndim - 2)
+    arr = _as_eager_tensor(x)
+    ax1 = canonicalize_axis(int(axis1), arr.ndim)
+    ax2 = canonicalize_axis(int(axis2), arr.ndim)
+    if ax1 == ax2:
+        raise ValueError(
+            "`axis1` and `axis2` cannot be the same. "
+            f"Received: axis1={axis1}, axis2={axis2}"
+        )
+    return np.array(
+        np.diagonal(arr, offset=offset, axis1=ax1, axis2=ax2), copy=True
+    )
+
+
+def trace(x, offset=0, axis1=0, axis2=1):
+    diag_vals = diagonal(x, offset=offset, axis1=axis1, axis2=axis2)
+    return sum(diag_vals, axis=-1)
+
+
+def empty(shape, dtype=None):
+    return zeros(shape, dtype=dtype)
+
+
+def empty_like(x, dtype=None):
+    return zeros_like(x, dtype=dtype)
+
+
+def _as_symbolic_tensor(x):
+    if tracing.is_symbolic(x):
+        return x
+    arr = _as_eager_tensor(x)
+    dt = standardize_dtype(arr.dtype)
+    return tracing.emit(
+        "Identity",
+        [tracing.as_input(arr, dt)],
+        tracing.ONNXKerasTensor(arr.shape, dt),
+    )
+
+
+def roll(x, shift, axis=None):
+    if tracing.is_symbolic(x) or tracing.any_symbolic(shift):
+        x_sym = _as_symbolic_tensor(x)
+        orig_shape = x_sym.shape
+        if x_sym.ndim == 0:
+            return x_sym
+        if axis is None:
+            flat = reshape(x_sym, (-1,))
+            rolled = roll(flat, shift, axis=0)
+            if builtins.all(d is not None for d in orig_shape):
+                return reshape(rolled, orig_shape)
+            sh = tracing.emit_shape(x_sym)
+            return tracing.emit(
+                "Reshape",
+                [rolled, sh],
+                tracing.ONNXKerasTensor(orig_shape, x_sym.dtype),
+            )
+        axes_list = (
+            [canonicalize_axis(int(a), x_sym.ndim) for a in axis]
+            if isinstance(axis, (tuple, list))
+            else [canonicalize_axis(int(axis), x_sym.ndim)]
+        )
+        shifts_list = (
+            list(shift) if isinstance(shift, (tuple, list)) else [shift]
+        )
+        if len(shifts_list) == 1 and len(axes_list) > 1:
+            shifts_list = shifts_list * len(axes_list)
+        elif len(axes_list) == 1 and len(shifts_list) > 1:
+            axes_list = axes_list * len(shifts_list)
+        elif len(shifts_list) != len(axes_list):
+            raise ValueError("`shift` and `axis` must be tuples of equal size.")
+        cur = x_sym
+        for s, ax in zip(shifts_list, axes_list):
+            d_static = cur.shape[ax]
+            if not tracing.is_symbolic(s) and d_static is not None:
+                if d_static <= 1:
+                    continue
+                k = int(s) % d_static
+                if k == 0:
+                    continue
+                split_pt = d_static - k
+                s_tail = list(cur.shape)
+                s_tail[ax] = k
+                s_head = list(cur.shape)
+                s_head[ax] = split_pt
+                tail = tracing.emit_slice(
+                    cur,
+                    [split_pt],
+                    [d_static],
+                    [ax],
+                    tracing.ONNXKerasTensor(s_tail, cur.dtype),
+                )
+                head = tracing.emit_slice(
+                    cur,
+                    [0],
+                    [split_pt],
+                    [ax],
+                    tracing.ONNXKerasTensor(s_head, cur.dtype),
+                )
+                cur = concatenate([tail, head], axis=ax)
+            else:
+                d_rt = core.shape(cur)[ax]
+                s64 = tracing.as_int64_scalar(s)
+                safe_d = maximum(tracing.constant(1, "int64"), d_rt)
+                k_rt = mod(s64, safe_d)
+                zero64 = tracing.constant(0, "int64")
+                split_pt = where(
+                    equal(k_rt, zero64), d_rt, subtract(d_rt, k_rt)
+                )
+                dyn_sh = list(cur.shape)
+                dyn_sh[ax] = None
+                tail = tracing.emit_slice(
+                    cur,
+                    [split_pt],
+                    [d_rt],
+                    [ax],
+                    tracing.ONNXKerasTensor(dyn_sh, cur.dtype),
+                )
+                head = tracing.emit_slice(
+                    cur,
+                    [zero64],
+                    [split_pt],
+                    [ax],
+                    tracing.ONNXKerasTensor(dyn_sh, cur.dtype),
+                )
+                cur = concatenate([tail, head], axis=ax)
+                cur.shape = orig_shape
+        return cur
+    return np.asarray(np.roll(_as_eager_tensor(x), shift=shift, axis=axis))
+
+
+def meshgrid(*x, indexing="xy"):
+    if indexing not in ("xy", "ij"):
+        raise ValueError(
+            "Valid values for `indexing` are 'xy' and 'ij', "
+            f"but received {indexing}."
+        )
+    if not x:
+        return []
+    if tracing.any_symbolic(*x):
+        ndim = len(x)
+        vecs = [reshape(_as_symbolic_tensor(xi), (-1,)) for xi in x]
+        if ndim == 1:
+            return vecs
+        if indexing == "xy":
+            target_axes = [1, 0, *range(2, ndim)]
+            axis_order = [1, 0, *range(2, ndim)]
+        else:
+            target_axes = list(range(ndim))
+            axis_order = list(range(ndim))
+        out_static = tuple(vecs[idx].shape[0] for idx in axis_order)
+        sh_parts = [
+            tracing.as_int64_1d(core.shape(vecs[idx])[0]) for idx in axis_order
+        ]
+        grid_shape = tracing.emit(
+            "Concat",
+            sh_parts,
+            tracing.ONNXKerasTensor((ndim,), "int64"),
+            axis=0,
+        )
+        grids = []
+        for vec, tgt_ax in zip(vecs, target_axes):
+            unsq_axes = [d for d in range(ndim) if d != tgt_ax]
+            expanded_1 = expand_dims(vec, unsq_axes)
+            grids.append(
+                tracing.emit(
+                    "Expand",
+                    [expanded_1, grid_shape],
+                    tracing.ONNXKerasTensor(out_static, vec.dtype),
+                )
+            )
+        return grids
+    arrs = [_as_eager_tensor(xi) for xi in x]
+    return [
+        np.array(g, copy=True) for g in np.meshgrid(*arrs, indexing=indexing)
+    ]
