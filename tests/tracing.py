@@ -8,6 +8,7 @@ from keras_onnxruntime.src.compiler import build_model
 from keras_onnxruntime.src.compiler import placeholder
 from keras_onnxruntime.src.compiler import resolve_providers
 from keras_onnxruntime.src.compiler import run_session
+from keras_onnxruntime.src.ops.core import convert_to_tensor
 
 
 def run_graph(inputs, outputs, arrays):
@@ -34,6 +35,7 @@ def run_traced(fn, *arrays):
         A `(results, op_types)` tuple: the flat list of output arrays and the
         set of ONNX op types in the graph.
     """
-    inputs = [placeholder((None,) + a.shape[1:], a.dtype) for a in arrays]
-    results, model = run_graph(inputs, fn(*inputs), arrays)
+    capped = [convert_to_tensor(a) for a in arrays]
+    inputs = [placeholder((None,) + a.shape[1:], a.dtype) for a in capped]
+    results, model = run_graph(inputs, fn(*inputs), capped)
     return results, {node.op_type for node in model.graph.node}

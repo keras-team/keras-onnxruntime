@@ -4,6 +4,7 @@ import numpy as np
 import scipy.special
 from keras.src.backend.common import dtypes
 from keras.src.backend.common import is_float_dtype
+from keras.src.backend.common import standardize_data_format
 from keras.src.backend.common import standardize_dtype
 from keras.src.backend.common.backend_utils import canonicalize_axis
 from keras.src.backend.common.backend_utils import check_conv_input_channels
@@ -18,12 +19,11 @@ from keras.src.backend.common.backend_utils import (
 )
 from keras.src.backend.config import epsilon as backend_epsilon
 from keras.src.backend.config import floatx
-from keras.src.backend.config import standardize_data_format
 from keras.src.utils.argument_validation import standardize_tuple
 
 from . import core
 from . import numpy as numpy_ops
-from .compiler import tensor as tracing
+from ..compiler import tensor as tracing
 
 _SELU_ALPHA = 1.6732632423543772848170429916717
 _SELU_SCALE = 1.0507009873554804934193349852946
@@ -73,15 +73,126 @@ def sigmoid(x):
     x_t = _promote_float_input(x)
     if tracing.is_symbolic(x_t):
         return _activation("Sigmoid", x_t)
-    one = np.array(1.0, dtype=x_t.dtype)
-    return one / (one + np.exp(-x_t))
+    dt = standardize_dtype(x_t.dtype)
+    work_dt = np.float32 if dt in ("float16", "bfloat16") else x_t.dtype
+    x_w = x_t.astype(work_dt, copy=False)
+    one = np.array(1.0, dtype=work_dt)
+    return (one / (one + np.exp(-x_w))).astype(x_t.dtype, copy=False)
+
+
+tanh = numpy_ops.tanh
+
+
+def sparse_sigmoid(x):
+    x_t = _promote_float_input(x)
+    return numpy_ops.clip(
+        numpy_ops.multiply(0.5, numpy_ops.add(x_t, 1.0)), 0.0, 1.0
+    )
+
+
+def softsign(x):
+    x_t = _promote_float_input(x)
+    return numpy_ops.divide(x_t, numpy_ops.add(numpy_ops.abs(x_t), 1.0))
+
+
+def soft_shrink(x, threshold=0.5):
+    x_t = _promote_float_input(x)
+    t_val = float(threshold) if not tracing.is_symbolic(threshold) else threshold
+    neg_t = -t_val if not tracing.is_symbolic(t_val) else numpy_ops.negative(t_val)
+    return numpy_ops.where(
+        numpy_ops.greater(x_t, t_val),
+        numpy_ops.subtract(x_t, t_val),
+        numpy_ops.where(
+            numpy_ops.less(x_t, neg_t),
+            numpy_ops.add(x_t, t_val),
+            numpy_ops.zeros_like(x_t),
+        ),
+    )
+
+
+def sparse_plus(x):
+    x_t = _promote_float_input(x)
+    mid = numpy_ops.multiply(
+        0.25, numpy_ops.square(numpy_ops.add(x_t, 1.0))
+    )
+    return numpy_ops.where(
+        numpy_ops.less_equal(x_t, -1.0),
+        numpy_ops.zeros_like(x_t),
+        numpy_ops.where(numpy_ops.less(x_t, 1.0), mid, x_t),
+    )
+
+
+def celu(x, alpha=1.0):
+    x_t = _promote_float_input(x)
+    a_val = float(alpha) if not tracing.is_symbolic(alpha) else alpha
+    neg_branch = numpy_ops.multiply(
+        a_val, numpy_ops.expm1(numpy_ops.divide(x_t, a_val))
+    )
+    return numpy_ops.where(numpy_ops.greater_equal(x_t, 0.0), x_t, neg_branch)
+
+
+def glu(x, axis=-1):
+    x_t = _promote_float_input(x)
+    ax = canonicalize_axis(int(axis), len(x_t.shape))
+    if x_t.shape[ax] is not None and x_t.shape[ax] % 2 != 0:
+        raise ValueError(
+            "axis size must be divisible by 2. "
+            f"Received: x.shape={x_t.shape} with axis={axis}"
+        )
+    a, b = numpy_ops.split(x_t, 2, axis=ax)
+    return numpy_ops.multiply(a, sigmoid(b))
+
+
+def tanh_shrink(x):
+    x_t = _promote_float_input(x)
+    return numpy_ops.subtract(x_t, numpy_ops.tanh(x_t))
+
+
+def hard_tanh(x):
+    x_t = x if tracing.is_symbolic(x) else core.convert_to_tensor(x)
+    if standardize_dtype(x_t.dtype) == "bool":
+        x_t = _promote_float_input(x_t)
+    return numpy_ops.clip(x_t, -1, 1)
+
+
+def hard_shrink(x, threshold=0.5):
+    x_t = _promote_float_input(x)
+    t_val = float(threshold) if not tracing.is_symbolic(threshold) else threshold
+    return numpy_ops.where(
+        numpy_ops.greater(numpy_ops.abs(x_t), t_val),
+        x_t,
+        numpy_ops.zeros_like(x_t),
+    )
+
+
+def threshold(x, threshold, default_value):
+    x_t = x if tracing.is_symbolic(x) else core.convert_to_tensor(x)
+    out_dt = standardize_dtype(x_t.dtype)
+    if out_dt == "bool":
+        x_t = _promote_float_input(x_t)
+        out_dt = standardize_dtype(x_t.dtype)
+    def_t = (
+        core.cast(default_value, out_dt)
+        if tracing.is_symbolic(default_value)
+        else np.asarray(default_value, dtype=tracing.to_numpy_dtype(out_dt))
+    )
+    return core.cast(
+        numpy_ops.where(numpy_ops.greater(x_t, threshold), x_t, def_t), out_dt
+    )
+
+
+def mish(x):
+    x_t = _promote_float_input(x)
+    return numpy_ops.multiply(x_t, numpy_ops.tanh(softplus(x_t)))
 
 
 def silu(x):
     x_t = _promote_float_input(x)
     if tracing.is_symbolic(x_t):
         return numpy_ops.multiply(x_t, _activation("Sigmoid", x_t))
-    return x_t * sigmoid(x_t)
+    return (
+        x_t.astype(np.float32) * sigmoid(x_t).astype(np.float32)
+    ).astype(x_t.dtype) if standardize_dtype(x_t.dtype) in ("float16", "bfloat16") else x_t * sigmoid(x_t)
 
 
 swish = silu
@@ -91,8 +202,13 @@ def elu(x, alpha=1.0):
     x_t = _promote_float_input(x)
     if tracing.is_symbolic(x_t):
         return _activation("Elu", x_t, alpha=float(alpha))
-    zero = np.array(0.0, dtype=x_t.dtype)
-    return np.where(x_t >= zero, x_t, np.array(alpha, dtype=x_t.dtype) * np.expm1(x_t))
+    dt = standardize_dtype(x_t.dtype)
+    work_dt = np.float32 if dt in ("float16", "bfloat16") else x_t.dtype
+    x_w = x_t.astype(work_dt, copy=False)
+    zero = np.array(0.0, dtype=work_dt)
+    return np.where(
+        x_w >= zero, x_w, np.array(alpha, dtype=work_dt) * np.expm1(x_w)
+    ).astype(x_t.dtype, copy=False)
 
 
 def selu(x):
@@ -115,7 +231,12 @@ def softplus(x):
     x_t = _promote_float_input(x)
     if tracing.is_symbolic(x_t):
         return _activation("Softplus", x_t)
-    return np.logaddexp(x_t, np.array(0.0, dtype=x_t.dtype))
+    dt = standardize_dtype(x_t.dtype)
+    work_dt = np.float32 if dt in ("float16", "bfloat16") else x_t.dtype
+    x_w = x_t.astype(work_dt, copy=False)
+    return np.logaddexp(x_w, np.array(0.0, dtype=work_dt)).astype(
+        x_t.dtype, copy=False
+    )
 
 
 def log_sigmoid(x):
@@ -226,9 +347,12 @@ def _softmax_or_log_softmax(x, axis, log):
         return _activation(op_name, x_t, axis=ax)
     if x_t.size == 0:
         return np.empty_like(x_t)
-    max_x = np.max(x_t, axis=ax, keepdims=True)
-    max_x = np.where(np.isfinite(max_x), max_x, np.array(0.0, dtype=x_t.dtype))
-    shifted = x_t - max_x
+    dt = standardize_dtype(x_t.dtype)
+    work_dt = np.float32 if dt in ("float16", "bfloat16") else x_t.dtype
+    x_w = x_t.astype(work_dt, copy=False)
+    max_x = np.max(x_w, axis=ax, keepdims=True)
+    max_x = np.where(np.isfinite(max_x), max_x, np.array(0.0, dtype=work_dt))
+    shifted = x_w - max_x
     exp_x = np.exp(shifted)
     sum_exp = np.sum(exp_x, axis=ax, keepdims=True)
     if log:
@@ -255,22 +379,20 @@ def gelu(x, approximate=True):
             inner = float(np.sqrt(2 / np.pi)) * (x_t + 0.044715 * cubed)
             return 0.5 * x_t * (1.0 + _activation("Tanh", inner))
         return x_t * 0.5 * (1.0 + _activation("Erf", x_t / float(np.sqrt(2.0))))
-    half = np.array(0.5, dtype=x_t.dtype)
-    one = np.array(1.0, dtype=x_t.dtype)
+    dt = standardize_dtype(x_t.dtype)
+    work_dt = np.float32 if dt in ("float16", "bfloat16") else x_t.dtype
+    x_w = x_t.astype(work_dt, copy=False)
+    half = np.array(0.5, dtype=work_dt)
+    one = np.array(1.0, dtype=work_dt)
     if approximate:
-        c = np.array(np.sqrt(2.0 / np.pi), dtype=x_t.dtype)
-        k = np.array(0.044715, dtype=x_t.dtype)
-        cubed = (x_t * x_t * x_t).astype(x_t.dtype, copy=False)
-        return x_t * half * (one + np.tanh(c * (x_t + k * cubed)))
-    inv_sqrt2 = np.array(1.0 / np.sqrt(2.0), dtype=x_t.dtype)
-    erf_val = (
-        scipy.special.erf(x_t.astype(np.float32) * float(inv_sqrt2)).astype(
-            x_t.dtype
+        c = np.array(np.sqrt(2.0 / np.pi), dtype=work_dt)
+        k = np.array(0.044715, dtype=work_dt)
+        return (x_w * half * (one + np.tanh(c * (x_w + k * x_w * x_w * x_w)))).astype(
+            x_t.dtype, copy=False
         )
-        if standardize_dtype(x_t.dtype) in ("float16", "bfloat16")
-        else scipy.special.erf(x_t * inv_sqrt2).astype(x_t.dtype)
-    )
-    return x_t * half * (one + erf_val)
+    inv_sqrt2 = np.array(1.0 / np.sqrt(2.0), dtype=work_dt)
+    erf_val = scipy.special.erf(x_w * inv_sqrt2).astype(work_dt)
+    return (x_w * half * (one + erf_val)).astype(x_t.dtype, copy=False)
 
 
 def one_hot(x, num_classes, axis=-1, dtype=None, sparse=False):
@@ -286,7 +408,7 @@ def one_hot(x, num_classes, axis=-1, dtype=None, sparse=False):
     depth = int(num_classes)
     if depth < 0:
         raise ValueError(f"`num_classes` must be non-negative, got {depth}.")
-    out_dtype = standardize_dtype(dtype or floatx())
+    out_dtype = core.cap_to_32bit(dtype or floatx())
     x_t = x if tracing.is_symbolic(x) else core.convert_to_tensor(x)
     out_rank = x_t.ndim + 1
     ax = canonicalize_axis(int(axis), out_rank)
@@ -581,16 +703,8 @@ def conv(
                 "`conv` with unknown kernel spatial dimensions is not "
                 "implemented yet."
             )
-        x_in = (
-            core.cast(x_t, out_dtype)
-            if tracing.is_symbolic(x_t)
-            else tracing.constant(x_t, out_dtype)
-        )
-        k_in = (
-            core.cast(k_t, out_dtype)
-            if tracing.is_symbolic(k_t)
-            else tracing.constant(k_t, out_dtype)
-        )
+        x_in = tracing.as_input(x_t, out_dtype)
+        k_in = tracing.as_input(k_t, out_dtype)
         x_nc = _to_channels_first(x_in, data_format)
         w_oik = (
             numpy_ops.transpose(k_in, w_perm)
@@ -774,16 +888,8 @@ def conv_transpose(
     )
 
     if tracing.any_symbolic(x_t, k_t):
-        x_in = (
-            core.cast(x_t, out_dtype)
-            if tracing.is_symbolic(x_t)
-            else tracing.constant(x_t, out_dtype)
-        )
-        k_in = (
-            core.cast(k_t, out_dtype)
-            if tracing.is_symbolic(k_t)
-            else tracing.constant(k_t, out_dtype)
-        )
+        x_in = tracing.as_input(x_t, out_dtype)
+        k_in = tracing.as_input(k_t, out_dtype)
         x_nc = _to_channels_first(x_in, data_format)
         w_iok = (
             numpy_ops.transpose(k_in, w_perm)
@@ -1312,7 +1418,10 @@ def dot_product_attention(
     flash_attention=None,
     attn_logits_soft_cap=None,
 ):
-    del flash_attention
+    if flash_attention:
+        raise ValueError(
+            "Flash attention is not supported in the onnxruntime backend."
+        )
     if attn_logits_soft_cap is not None:
         raise ValueError(
             "attn_logits_soft_cap is only supported for JAX on TPU. "
@@ -1437,4 +1546,129 @@ def dot_product_attention(
     return numpy_ops.transpose(numpy_ops.matmul(probs, v_bnsh), (0, 2, 1, 3))
 
 
-__getattr__ = core.make_unimplemented_getattr("nn")
+def categorical_crossentropy(target, output, from_logits=False, axis=-1):
+    t = target if tracing.is_symbolic(target) else core.convert_to_tensor(target)
+    o = _promote_float_input(output)
+    if len(t.shape) != len(o.shape) or any(
+        d1 is not None and d2 is not None and d1 != d2
+        for d1, d2 in zip(t.shape, o.shape)
+    ):
+        raise ValueError(
+            "Arguments `target` and `output` must have the same shape. "
+            f"Received: target.shape={t.shape}, output.shape={o.shape}"
+        )
+    if len(o.shape) < 1:
+        raise ValueError(
+            "Arguments `target` and `output` must be at least rank 1. "
+            f"Received: target.shape={t.shape}, output.shape={o.shape}"
+        )
+    out_dt = standardize_dtype(o.dtype)
+    work_dt = "float32" if out_dt in ("float16", "bfloat16") else out_dt
+    o_w = core.cast(o, work_dt)
+    t_f = core.cast(t, work_dt)
+    if from_logits:
+        log_prob = log_softmax(o_w, axis=axis)
+    else:
+        eps = float(backend_epsilon())
+        o_norm = numpy_ops.divide(
+            o_w, numpy_ops.sum(o_w, axis=axis, keepdims=True)
+        )
+        log_prob = numpy_ops.log(numpy_ops.clip(o_norm, eps, 1.0 - eps))
+    loss = numpy_ops.negative(
+        numpy_ops.sum(numpy_ops.multiply(t_f, log_prob), axis=axis)
+    )
+    return core.cast(loss, out_dt)
+
+
+def sparse_categorical_crossentropy(target, output, from_logits=False, axis=-1):
+    t = target if tracing.is_symbolic(target) else core.convert_to_tensor(target)
+    o = _promote_float_input(output)
+    if len(o.shape) < 1:
+        raise ValueError(
+            "Argument `output` must be at least rank 1. "
+            f"Received: output.shape={o.shape}"
+        )
+    ax = canonicalize_axis(int(axis), len(o.shape))
+    if len(t.shape) == len(o.shape) and t.shape[-1] == 1:
+        t = numpy_ops.squeeze(t, axis=-1)
+    expected_shape = o.shape[:ax] + o.shape[ax + 1 :]
+    if len(t.shape) != len(expected_shape) or any(
+        d1 is not None and d2 is not None and d1 != d2
+        for d1, d2 in zip(t.shape, expected_shape)
+    ):
+        raise ValueError(
+            "Arguments `target` and `output` must have the same shape "
+            "up until the class dimension: "
+            f"target.shape={t.shape}, output.shape={o.shape}"
+        )
+    out_dt = standardize_dtype(o.dtype)
+    if o.shape[ax] == 0:
+        rt_dims = [
+            t.shape[i] if t.shape[i] is not None else core.shape(t)[i]
+            for i in range(len(t.shape))
+        ]
+        return numpy_ops.zeros(rt_dims, dtype=out_dt)
+    work_dt = "float32" if out_dt in ("float16", "bfloat16") else out_dt
+    o_w = core.cast(o, work_dt)
+    if from_logits:
+        log_prob = log_softmax(o_w, axis=ax)
+    else:
+        eps = float(backend_epsilon())
+        o_norm = numpy_ops.divide(
+            o_w, numpy_ops.sum(o_w, axis=ax, keepdims=True)
+        )
+        log_prob = numpy_ops.log(numpy_ops.clip(o_norm, eps, 1.0 - eps))
+    t_i = core.cast(t, "int32")
+    n_cls = (
+        o.shape[ax]
+        if o.shape[ax] is not None
+        else core.cast(core.shape(o)[ax], "int32")
+    )
+    valid = numpy_ops.logical_and(
+        numpy_ops.greater_equal(t_i, 0), numpy_ops.less(t_i, n_cls)
+    )
+    safe_t = numpy_ops.where(valid, t_i, 0)
+    picked = numpy_ops.squeeze(
+        numpy_ops.take_along_axis(
+            log_prob, numpy_ops.expand_dims(safe_t, axis=ax), axis=ax
+        ),
+        axis=ax,
+    )
+    loss = numpy_ops.negative(picked)
+    res = numpy_ops.where(valid, loss, numpy_ops.zeros_like(loss))
+    return core.cast(res, out_dt)
+
+
+def binary_crossentropy(target, output, from_logits=False):
+    o = _promote_float_input(output)
+    out_dt = standardize_dtype(o.dtype)
+    t_raw = (
+        target
+        if tracing.is_symbolic(target)
+        else core.convert_to_tensor(target)
+    )
+    if len(t_raw.shape) != len(o.shape) or any(
+        d1 is not None and d2 is not None and d1 != d2
+        for d1, d2 in zip(t_raw.shape, o.shape)
+    ):
+        raise ValueError(
+            "Arguments `target` and `output` must have the same shape. "
+            f"Received: target.shape={t_raw.shape}, output.shape={o.shape}"
+        )
+    work_dt = "float32" if out_dt in ("float16", "bfloat16") else out_dt
+    o_w = core.cast(o, work_dt)
+    t = core.cast(t_raw, work_dt)
+    if from_logits:
+        loss = numpy_ops.add(
+            numpy_ops.subtract(relu(o_w), numpy_ops.multiply(o_w, t)),
+            softplus(numpy_ops.negative(numpy_ops.abs(o_w))),
+        )
+        return core.cast(loss, out_dt)
+    eps = float(backend_epsilon())
+    o_clip = numpy_ops.clip(o_w, eps, 1.0 - eps)
+    pos = numpy_ops.multiply(t, numpy_ops.log(o_clip))
+    neg = numpy_ops.multiply(
+        numpy_ops.subtract(1.0, t),
+        numpy_ops.log(numpy_ops.subtract(1.0, o_clip)),
+    )
+    return core.cast(numpy_ops.negative(numpy_ops.add(pos, neg)), out_dt)

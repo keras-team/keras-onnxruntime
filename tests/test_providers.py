@@ -639,3 +639,28 @@ def test_live_cuda_execution_provider_models_dtypes_and_device_scope(monkeypatch
     np.testing.assert_array_equal(
         got_cuda, np.array([[6, 7, 8, 4], [15, 25, 35, 40]], dtype="int32")
     )
+
+
+def test_importing_keras_onnxruntime_before_keras_avoids_circular_import():
+    import os
+    import subprocess
+    import sys
+
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import keras_onnxruntime, keras; "
+            "assert keras.config.backend() == 'onnxruntime'; "
+            "assert isinstance(keras_onnxruntime.__version__, str)",
+        ],
+        env={
+            **os.environ,
+            "KERAS_ALLOW_UNOFFICIAL_BACKEND": "1",
+            "KERAS_BACKEND": "onnxruntime",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr

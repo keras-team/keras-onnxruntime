@@ -2,22 +2,21 @@ import itertools
 
 import ml_dtypes
 import numpy as np
-from keras.src import backend
 from keras.src.backend.common import dtypes
 from keras.src.backend.common import is_float_dtype
 from keras.src.backend.common import is_int_dtype
+from keras.src.backend.common import standardize_data_format
 from keras.src.backend.common import standardize_dtype
 from keras.src.random.seed_generator import draw_seed
 
+from .. import random as random_ops
+from ..compiler import build_session
+from ..compiler import placeholder
+from ..compiler import run_session
+from ..compiler import tensor as tracing
 from . import core
 from . import nn as nn_ops
 from . import numpy as numpy_ops
-from . import random as random_ops
-from .compiler import build_session
-from .compiler import placeholder
-from .compiler import run_session
-from .compiler import tensor as tracing
-from .core import make_unimplemented_getattr
 
 RESIZE_INTERPOLATIONS = (
     "bilinear",
@@ -28,6 +27,7 @@ RESIZE_INTERPOLATIONS = (
 )
 AFFINE_TRANSFORM_INTERPOLATIONS = {"nearest": 0, "bilinear": 1}
 FILL_MODES = {"constant", "nearest", "wrap", "mirror", "reflect"}
+AFFINE_TRANSFORM_FILL_MODES = FILL_MODES
 SCALE_AND_TRANSLATE_METHODS = {
     "linear",
     "bilinear",
@@ -51,7 +51,7 @@ def _validate_images_rank_3_or_4(img_shape):
 
 
 def rgb_to_grayscale(images, data_format=None):
-    data_format = backend.standardize_data_format(data_format)
+    data_format = standardize_data_format(data_format)
     channels_axis = -1 if data_format == "channels_last" else -3
     is_sym = tracing.is_symbolic(images)
     img = images if is_sym else core.convert_to_tensor(images)
@@ -88,7 +88,7 @@ def rgb_to_grayscale(images, data_format=None):
 
 
 def rgb_to_hsv(images, data_format=None):
-    data_format = backend.standardize_data_format(data_format)
+    data_format = standardize_data_format(data_format)
     channels_axis = -1 if data_format == "channels_last" else -3
     is_sym = tracing.is_symbolic(images)
     img = images if is_sym else core.convert_to_tensor(images)
@@ -181,7 +181,7 @@ def rgb_to_hsv(images, data_format=None):
 
 
 def hsv_to_rgb(images, data_format=None):
-    data_format = backend.standardize_data_format(data_format)
+    data_format = standardize_data_format(data_format)
     channels_axis = -1 if data_format == "channels_last" else -3
     is_sym = tracing.is_symbolic(images)
     img = images if is_sym else core.convert_to_tensor(images)
@@ -480,14 +480,14 @@ def _crop_or_pad_aspect_symbolic(
             return x_nchw[:, :, hs : hs + ch, ws : ws + cw]
         sh = core.shape(x_nchw)
         h_i, w_i = sh[2], sh[3]
-        ch_raw = core.cast(
+        ch_raw = tracing.as_input(
             numpy_ops.divide(
                 numpy_ops.multiply(core.cast(w_i, "float32"), float(target_h)),
                 float(target_w),
             ),
             "int64",
         )
-        cw_raw = core.cast(
+        cw_raw = tracing.as_input(
             numpy_ops.divide(
                 numpy_ops.multiply(core.cast(h_i, "float32"), float(target_w)),
                 float(target_h),
@@ -497,13 +497,13 @@ def _crop_or_pad_aspect_symbolic(
         one_i = tracing.constant(1, "int64")
         ch = numpy_ops.maximum(numpy_ops.minimum(h_i, ch_raw), one_i)
         cw = numpy_ops.maximum(numpy_ops.minimum(w_i, cw_raw), one_i)
-        hs = core.cast(
+        hs = tracing.as_input(
             numpy_ops.divide(
                 core.cast(numpy_ops.subtract(h_i, ch), "float32"), 2.0
             ),
             "int64",
         )
-        ws = core.cast(
+        ws = tracing.as_input(
             numpy_ops.divide(
                 core.cast(numpy_ops.subtract(w_i, cw), "float32"), 2.0
             ),
@@ -532,14 +532,14 @@ def _crop_or_pad_aspect_symbolic(
             return x_nchw
         sh = core.shape(x_nchw)
         h_i, w_i = sh[2], sh[3]
-        ph_raw = core.cast(
+        ph_raw = tracing.as_input(
             numpy_ops.divide(
                 numpy_ops.multiply(core.cast(w_i, "float32"), float(target_h)),
                 float(target_w),
             ),
             "int64",
         )
-        pw_raw = core.cast(
+        pw_raw = tracing.as_input(
             numpy_ops.divide(
                 numpy_ops.multiply(core.cast(h_i, "float32"), float(target_w)),
                 float(target_h),
@@ -548,13 +548,13 @@ def _crop_or_pad_aspect_symbolic(
         )
         ph = numpy_ops.maximum(h_i, ph_raw)
         pw = numpy_ops.maximum(w_i, pw_raw)
-        hs = core.cast(
+        hs = tracing.as_input(
             numpy_ops.divide(
                 core.cast(numpy_ops.subtract(ph, h_i), "float32"), 2.0
             ),
             "int64",
         )
-        ws_raw = core.cast(
+        ws_raw = tracing.as_input(
             numpy_ops.divide(
                 core.cast(numpy_ops.subtract(pw, w_i), "float32"), 2.0
             ),
@@ -654,7 +654,7 @@ def _resize_symbolic(
                 coord = numpy_ops.multiply(
                     pos,
                     numpy_ops.divide(
-                        core.cast(in_rt, "float64"),
+                        tracing.as_input(in_rt, "float64"),
                         tracing.constant(float(out_n), "float64"),
                     ),
                 )
@@ -666,7 +666,7 @@ def _resize_symbolic(
                     ),
                 )
                 idx_1d = numpy_ops.clip(
-                    core.cast(numpy_ops.floor(coord), "int64"),
+                    tracing.as_input(numpy_ops.floor(coord), "int64"),
                     tracing.constant(0, "int64"),
                     max_i,
                 )
@@ -778,7 +778,7 @@ def resize(
     fill_value=0.0,
     data_format=None,
 ):
-    data_format = backend.standardize_data_format(data_format)
+    data_format = standardize_data_format(data_format)
     if interpolation not in RESIZE_INTERPOLATIONS:
         raise ValueError(
             "Invalid value for argument `interpolation`. Expected one of "
@@ -946,7 +946,7 @@ def map_coordinates(
             safe_list = []
             valid_mask = None
             for ax in range(k_ndim):
-                idx_ax = core.cast(numpy_ops.round(coord_slices[ax]), "int64")
+                idx_ax = tracing.as_input(numpy_ops.round(coord_slices[ax]), "int64")
                 s_ax, v_ax = _boundary_index_symbolic(
                     idx_ax, dims_i64[ax], fill_mode
                 )
@@ -977,7 +977,7 @@ def map_coordinates(
         one_i = tracing.constant(1, "int64")
         for ax in range(k_ndim):
             fl_f = numpy_ops.floor(coord_slices[ax])
-            floors_i64.append(core.cast(fl_f, "int64"))
+            floors_i64.append(tracing.as_input(fl_f, "int64"))
             fracs.append(numpy_ops.subtract(coord_slices[ax], fl_f))
 
         total = None
@@ -1076,8 +1076,8 @@ def _sample_bhwc_2d_symbolic(
     fill_c = tracing.constant(fill_value, comp_dt)
 
     if order == 0:
-        yi = core.cast(numpy_ops.round(y_bhw), "int64")
-        xi = core.cast(numpy_ops.round(x_bhw), "int64")
+        yi = tracing.as_input(numpy_ops.round(y_bhw), "int64")
+        xi = tracing.as_input(numpy_ops.round(x_bhw), "int64")
         sy, vy = _boundary_index_symbolic(yi, h_i64, fill_mode)
         sx, vx = _boundary_index_symbolic(xi, w_i64, fill_mode)
         coords = numpy_ops.stack([sy, sx], axis=-1)
@@ -1094,8 +1094,8 @@ def _sample_bhwc_2d_symbolic(
 
     fy_f = numpy_ops.floor(y_bhw)
     fx_f = numpy_ops.floor(x_bhw)
-    fy_i = core.cast(fy_f, "int64")
-    fx_i = core.cast(fx_f, "int64")
+    fy_i = tracing.as_input(fy_f, "int64")
+    fx_i = tracing.as_input(fx_f, "int64")
     wy1 = numpy_ops.subtract(y_bhw, fy_f)
     wx1 = numpy_ops.subtract(x_bhw, fx_f)
     one_f = tracing.constant(1.0, comp_dt)
@@ -1136,7 +1136,7 @@ def affine_transform(
     fill_value=0,
     data_format=None,
 ):
-    data_format = backend.standardize_data_format(data_format)
+    data_format = standardize_data_format(data_format)
     if interpolation not in AFFINE_TRANSFORM_INTERPOLATIONS:
         raise ValueError(
             "Invalid value for argument `interpolation`. Expected one of "
@@ -1232,8 +1232,8 @@ def affine_transform(
         fill_c = tracing.constant(fill_value, comp_dt)
 
         if order == 0:
-            yi = core.cast(numpy_ops.round(y_bhwc), "int64")
-            xi = core.cast(numpy_ops.round(x_bhwc), "int64")
+            yi = tracing.as_input(numpy_ops.round(y_bhwc), "int64")
+            xi = tracing.as_input(numpy_ops.round(x_bhwc), "int64")
             sy, vy = _boundary_index_symbolic(yi, h_rt, fill_mode)
             sx, vx = _boundary_index_symbolic(xi, w_rt, fill_mode)
             coords = numpy_ops.stack([sy, sx, c_i64_grid], axis=-1)
@@ -1250,8 +1250,8 @@ def affine_transform(
         else:
             fy_f = numpy_ops.floor(y_bhwc)
             fx_f = numpy_ops.floor(x_bhwc)
-            fy_i = core.cast(fy_f, "int64")
-            fx_i = core.cast(fx_f, "int64")
+            fy_i = tracing.as_input(fy_f, "int64")
+            fx_i = tracing.as_input(fx_f, "int64")
             wy1 = numpy_ops.subtract(y_bhwc, fy_f)
             wx1 = numpy_ops.subtract(x_bhwc, fx_f)
             one_f = tracing.constant(1.0, comp_dt)
@@ -1364,7 +1364,7 @@ def _solve_8x8_symbolic(mat_b88, rhs_b81, comp_dt):
         masked_abs = numpy_ops.where(
             valid_rows, abs_col, tracing.constant(-1.0, comp_dt)
         )
-        piv_i = core.cast(
+        piv_i = tracing.as_input(
             numpy_ops.argmax(masked_abs, axis=1, keepdims=True), "int64"
         )
         piv_3d = numpy_ops.expand_dims(piv_i, -1)
@@ -1484,7 +1484,7 @@ def perspective_transform(
     fill_value=0,
     data_format=None,
 ):
-    data_format = backend.standardize_data_format(data_format)
+    data_format = standardize_data_format(data_format)
     if interpolation not in AFFINE_TRANSFORM_INTERPOLATIONS:
         raise ValueError(
             "Invalid value for argument `interpolation`. Expected one of "
@@ -1612,7 +1612,7 @@ def perspective_transform(
 def gaussian_blur(
     images, kernel_size=(3, 3), sigma=(1.0, 1.0), data_format=None
 ):
-    data_format = backend.standardize_data_format(data_format)
+    data_format = standardize_data_format(data_format)
     is_sym = tracing.any_symbolic(images, kernel_size, sigma)
     img_t = images if tracing.is_symbolic(images) else core.convert_to_tensor(images)
     _validate_images_rank_3_or_4(img_t.shape)
@@ -1753,7 +1753,7 @@ def elastic_transform(
     seed=None,
     data_format=None,
 ):
-    data_format = backend.standardize_data_format(data_format)
+    data_format = standardize_data_format(data_format)
     if interpolation not in AFFINE_TRANSFORM_INTERPOLATIONS:
         raise ValueError(
             "Invalid value for argument `interpolation`. Expected one of "
@@ -1959,7 +1959,7 @@ def scale_and_translate(
 
 
 def sobel_edges(images, data_format=None):
-    data_format = backend.standardize_data_format(data_format)
+    data_format = standardize_data_format(data_format)
     is_sym = tracing.is_symbolic(images)
     img_t = images if is_sym else core.convert_to_tensor(images)
     if len(img_t.shape) != 4:
@@ -2028,6 +2028,3 @@ def sobel_edges(images, data_format=None):
     if data_format == "channels_first":
         edges = np.transpose(edges, (0, 3, 1, 2, 4))
     return edges.astype(tracing.to_numpy_dtype(orig_dt))
-
-
-__getattr__ = make_unimplemented_getattr("image")

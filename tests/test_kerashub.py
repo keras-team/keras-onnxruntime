@@ -323,3 +323,148 @@ with open(os.path.join(wdir, "jax_out.json"), "w") as f:
     np.testing.assert_allclose(ort_bert, np.asarray(jax_out["bert_logits"], "float32"), rtol=1e-4, atol=1e-4)
     np.testing.assert_allclose(ort_gemma, np.asarray(jax_out["gemma_logits"], "float32"), rtol=1e-4, atol=1e-4)
     np.testing.assert_array_equal(ort_gen, np.asarray(jax_out["gemma_gen"], "int32"))
+
+
+def test_kerashub_pluggable_backend_generate_hook_autodiscovery():
+    from keras.src.utils.module_utils import get_pluggable_backend_module
+    from keras_hub.src.utils.keras_utils import (
+        make_pluggable_backend_generate_function,
+    )
+
+    import keras_onnxruntime
+    from keras_onnxruntime.src import keras_hub as ort_kh_hook
+
+    mod = get_pluggable_backend_module("src.keras_hub", allow_missing=True)
+    assert mod is ort_kh_hook
+    assert hasattr(mod, "make_generate_function")
+    assert make_pluggable_backend_generate_function is not None
+
+    keras.utils.set_random_seed(505)
+    bb = keras_hub.models.GemmaBackbone(
+        vocabulary_size=32,
+        num_layers=1,
+        num_query_heads=2,
+        num_key_value_heads=1,
+        hidden_dim=16,
+        intermediate_dim=32,
+        head_dim=8,
+        dropout=0.0,
+    )
+    lm = keras_hub.models.GemmaCausalLM(backbone=bb, preprocessor=None)
+    lm.compile(sampler="greedy")
+    compiled_fn = lm.make_generate_function()
+    assert compiled_fn is not lm.generate_step
+    prompt = {
+        "token_ids": np.array([[2, 5, 9, 0, 0]], dtype="int32"),
+        "padding_mask": np.array([[1, 1, 1, 0, 0]], dtype="int32"),
+    }
+    out = lm.generate(prompt, stop_token_ids=None)
+    assert out["token_ids"].shape == (1, 5)
+    assert keras_onnxruntime.make_generate_function is not None
+
+
+def test_kerashub_vit_score_perplexity_and_sd3_fp16_generate_parity():
+    keras.utils.set_random_seed(606)
+
+    # 1. ViTImageClassifier exercises constant [CLS] token tiled by dynamic batch size.
+    vit_bb = keras_hub.models.ViTBackbone(
+        image_shape=(16, 16, 3),
+        patch_size=4,
+        num_layers=2,
+        num_heads=2,
+        hidden_dim=16,
+        mlp_dim=32,
+        dropout_rate=0.0,
+    )
+    vit_clf = keras_hub.models.ViTImageClassifier(
+        backbone=vit_bb, num_classes=4, preprocessor=None
+    )
+    imgs = RNG.standard_normal((2, 16, 16, 3), dtype="float32")
+    vit_pred = np.asarray(vit_clf.predict(imgs, verbose=0))
+    vit_eager = np.asarray(vit_clf(imgs, training=False))
+    np.testing.assert_allclose(vit_pred, vit_eager, rtol=1e-4, atol=1e-4)
+
+    # 2. CausalLM.score() and Perplexity metric exercise sparse_categorical_crossentropy.
+    gemma_bb = keras_hub.models.GemmaBackbone(
+        vocabulary_size=32,
+        num_layers=1,
+        num_query_heads=2,
+        num_key_value_heads=1,
+        hidden_dim=16,
+        intermediate_dim=32,
+        head_dim=8,
+        dropout=0.0,
+    )
+    gemma_lm = keras_hub.models.GemmaCausalLM(backbone=gemma_bb, preprocessor=None)
+    toks = np.array([[2, 5, 9, 11], [2, 7, 4, 8]], dtype="int32")
+    mask = np.ones((2, 4), dtype="int32")
+    scores = np.asarray(
+        gemma_lm.score(
+            token_ids=toks,
+            padding_mask=mask,
+            scoring_mode="loss",
+            target_ids=np.roll(toks, -1, axis=-1),
+        )
+    )
+    assert scores.shape == (2, 4) and np.all(np.isfinite(scores))
+
+    perp = keras_hub.metrics.Perplexity(from_logits=True)
+    logits = gemma_lm.predict({"token_ids": toks, "padding_mask": mask}, verbose=0)
+    perp.update_state(toks, logits)
+    assert np.isfinite(float(perp.result()))
+
+    # 3. Issue #20: StableDiffusion3TextToImage float16 compiled vs eager generate() parity.
+    from keras_hub.src.models.clip.clip_text_encoder import CLIPTextEncoder
+    from keras_hub.src.models.stable_diffusion_3.stable_diffusion_3_backbone import (
+        StableDiffusion3Backbone,
+    )
+    from keras_hub.src.models.stable_diffusion_3.stable_diffusion_3_text_to_image import (
+        StableDiffusion3TextToImage,
+    )
+    from keras_hub.src.models.vae.vae_backbone import VAEBackbone
+
+    sd3_bb = StableDiffusion3Backbone(
+        mmdit_patch_size=2,
+        mmdit_hidden_dim=32,
+        mmdit_num_layers=2,
+        mmdit_num_heads=2,
+        mmdit_position_size=192,
+        mmdit_qk_norm=None,
+        mmdit_dual_attention_indices=None,
+        vae=VAEBackbone(
+            [32, 32, 32, 32],
+            [1, 1, 1, 1],
+            [32, 32, 32, 32],
+            [1, 1, 1, 1],
+            sampler_method="mode",
+            name="vae",
+        ),
+        clip_l=CLIPTextEncoder(
+            20, 64, 64, 2, 2, 128, "quick_gelu", -2, dtype="float16", name="clip_l"
+        ),
+        clip_g=CLIPTextEncoder(
+            20, 128, 128, 2, 2, 256, "gelu", -2, dtype="float16", name="clip_g"
+        ),
+        image_shape=(64, 64, 3),
+    )
+    sd3 = StableDiffusion3TextToImage(backbone=sd3_bb, preprocessor=None)
+    sd3.backbone.configure_scheduler(3)
+    pos_toks = {
+        "clip_l": np.array([[1, 5, 8, 2, 0]], dtype="int32"),
+        "clip_g": np.array([[1, 5, 8, 2, 0]], dtype="int32"),
+    }
+    neg_toks = {
+        "clip_l": np.array([[1, 2, 0, 0, 0]], dtype="int32"),
+        "clip_g": np.array([[1, 2, 0, 0, 0]], dtype="int32"),
+    }
+    gen_inputs = (
+        keras.random.normal((1, 8, 8, 16), seed=42),
+        (pos_toks, neg_toks),
+        np.array(3, dtype="int32"),
+        np.array(5.0, dtype="float32"),
+    )
+    compiled_step = sd3.make_generate_function()
+    compiled_img = np.asarray(compiled_step(*gen_inputs))
+    sd3.run_eagerly = True
+    eager_img = np.asarray(sd3.generate_step(*gen_inputs))
+    np.testing.assert_allclose(compiled_img, eager_img, rtol=1e-2, atol=1e-2)

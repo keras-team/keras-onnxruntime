@@ -1,8 +1,8 @@
 from keras.src import tree
 
-from . import core
-from . import numpy as numpy_ops
 from .compiler import is_symbolic
+from .ops import core
+from .ops import numpy as numpy_ops
 
 
 def _swap_batch_timestep(x):

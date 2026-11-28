@@ -180,7 +180,7 @@ class ONNXKerasTensor:
 
     # The op modules import this one, so they are imported lazily here.
     def _numpy_ops(self):
-        from keras_onnxruntime.src import numpy as numpy_ops
+        from keras_onnxruntime.src.ops import numpy as numpy_ops
 
         return numpy_ops
 
@@ -913,6 +913,30 @@ def as_input(x, dtype):
     return constant(x, dtype)
 
 
+def as_int64_1d(x):
+    t = as_input(x, "int64")
+    if is_symbolic(t):
+        if t.shape == (1,):
+            return t
+        return emit(
+            "Reshape", [t, constant([1], "int64")], ONNXKerasTensor((1,), "int64")
+        )
+    return np.asarray(t, dtype="int64").reshape((1,))
+
+
+def as_int64_scalar(x):
+    t = as_input(x, "int64")
+    if is_symbolic(t):
+        if t.shape == ():
+            return t
+        return emit(
+            "Reshape",
+            [t, constant(np.zeros((0,), dtype="int64"), "int64")],
+            ONNXKerasTensor((), "int64"),
+        )
+    return np.asarray(t, dtype="int64").reshape(())
+
+
 _FLOATS = {"float16", "float32", "float64"}
 _ALL_INTS = {
     "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64"
@@ -941,6 +965,15 @@ _SUPPORTED_DTYPES = {
     "Sin": _FLOATS,
     "Cos": _FLOATS,
     "Tanh": _FLOATS,
+    "Atan": {"float32"},
+    "Tan": {"float32"},
+    "Sinh": {"float32"},
+    "Cosh": {"float32"},
+    "Asin": {"float32"},
+    "Acos": {"float32"},
+    "Asinh": {"float32"},
+    "Acosh": {"float32"},
+    "Atanh": {"float32"},
     "Erf": {"float16", "float32"},
     "Conv": {"float16", "float32"},
     "ConvTranspose": {"float16", "float32"},
@@ -970,8 +1003,8 @@ _SUPPORTED_DTYPES = {
     "Max": _ARITHMETIC_32_64 | {"int8", "uint8"},
     "Min": _ARITHMETIC_32_64 | {"int8", "uint8"},
     "Clip": _ARITHMETIC_32_64 | {"int8", "uint8"},
-    "MatMul": _ARITHMETIC_32_64,
-    "Einsum": _FLOATS | {"int32", "int64"},
+    "MatMul": _ARITHMETIC_32_64 - {"float16"},
+    "Einsum": (_FLOATS - {"float16"}) | {"int32", "int64"},
     "TopK": _FLOATS | {"int8", "uint8", "int16", "int32", "int64"},
     "Where": _FLOATS | {"int8", "uint8", "int32", "uint32", "int64"},
     "Equal": _ALL_NUMERIC | {"bool"},

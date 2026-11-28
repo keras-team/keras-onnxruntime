@@ -3,6 +3,8 @@ from keras.src.backend.common.variables import Variable as KerasVariable
 
 from .compiler.tensor import pause_tracing_scope
 from .compiler.tensor import to_numpy_dtype
+from .ops.core import cap_to_32bit
+from .ops.core import convert_to_tensor
 
 # Bumped on every initialization or assignment to any variable.
 _ASSIGNMENT_COUNT = 0
@@ -26,6 +28,12 @@ class Variable(KerasVariable):
     ONNX Runtime backend implementation of Keras Variable.
     It holds a read-only NumPy array that is replaced on assignment.
     """
+
+    def __init__(self, initializer, shape=None, dtype=None, **kwargs):
+        if dtype is not None:
+            dtype = cap_to_32bit(dtype)
+        super().__init__(initializer, shape=shape, dtype=dtype, **kwargs)
+
     @property
     def value(self):
         if self._value is None:
@@ -41,17 +49,23 @@ class Variable(KerasVariable):
         global _ASSIGNMENT_COUNT
         _ASSIGNMENT_COUNT += 1
         self._version = _ASSIGNMENT_COUNT
+        self._dtype = cap_to_32bit(self._dtype)
         self._value = _frozen(value, self._dtype)
 
     def _direct_assign(self, value):
         global _ASSIGNMENT_COUNT
         _ASSIGNMENT_COUNT += 1
         self._version = _ASSIGNMENT_COUNT
+        self._dtype = cap_to_32bit(self._dtype)
         self._value = _frozen(value, self._dtype)
 
     def _convert_to_tensor(self, value, dtype=None):
-        target_dtype = dtype or getattr(self, "_dtype", None)
-        return np.asarray(
-            value,
-            dtype=None if target_dtype is None else to_numpy_dtype(target_dtype),
+        return convert_to_tensor(
+            value, dtype=dtype or getattr(self, "_dtype", None)
         )
+
+    def __array__(self, dtype=None, *, copy=None):
+        np_dt = None if dtype is None else to_numpy_dtype(dtype)
+        if copy is not None:
+            return self.value.__array__(np_dt, copy=copy)
+        return self.value.__array__(np_dt)
