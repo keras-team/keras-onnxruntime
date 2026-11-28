@@ -887,28 +887,3 @@ def device_scope(device_name):
     from ..compiler.providers import device_scope as _provider_device_scope
 
     return _provider_device_scope(device_name)
-
-def make_unimplemented_getattr(module_name):
-    """Module `__getattr__` that fails loudly for ops that do not exist yet.
-
-    Keras looks every op up on the backend module by name. Returning a
-    function that raises keeps `hasattr` checks working while making a call
-    to a missing op an error instead of a silent `None`.
-    """
-
-    def __getattr__(name):
-        if name.startswith("__"):
-            raise AttributeError(name)
-
-        def unimplemented(*args, **kwargs):
-            raise NotImplementedError(
-                f"`{module_name}.{name}` is not implemented yet for the "
-                "onnxruntime backend."
-            )
-
-        return unimplemented
-
-    return __getattr__
-
-
-__getattr__ = make_unimplemented_getattr("core")

@@ -17,7 +17,6 @@ from ..compiler import tensor as tracing
 from . import core
 from . import nn as nn_ops
 from . import numpy as numpy_ops
-from .core import make_unimplemented_getattr
 
 RESIZE_INTERPOLATIONS = (
     "bilinear",
@@ -2029,6 +2028,3 @@ def sobel_edges(images, data_format=None):
     if data_format == "channels_first":
         edges = np.transpose(edges, (0, 3, 1, 2, 4))
     return edges.astype(tracing.to_numpy_dtype(orig_dt))
-
-
-__getattr__ = make_unimplemented_getattr("image")
