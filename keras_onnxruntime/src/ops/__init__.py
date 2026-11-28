@@ -4,26 +4,50 @@ from keras_onnxruntime.src.ops import linalg
 from keras_onnxruntime.src.ops import math
 from keras_onnxruntime.src.ops import nn
 from keras_onnxruntime.src.ops import numpy
-from keras_onnxruntime.src.ops.core import cast
-from keras_onnxruntime.src.ops.core import cond
-from keras_onnxruntime.src.ops.core import convert_to_numpy
-from keras_onnxruntime.src.ops.core import convert_to_tensor
-from keras_onnxruntime.src.ops.core import custom_gradient
-from keras_onnxruntime.src.ops.core import fori_loop
-from keras_onnxruntime.src.ops.core import grad
-from keras_onnxruntime.src.ops.core import is_tensor
-from keras_onnxruntime.src.ops.core import remat
-from keras_onnxruntime.src.ops.core import scatter
-from keras_onnxruntime.src.ops.core import scatter_update
-from keras_onnxruntime.src.ops.core import shape
-from keras_onnxruntime.src.ops.core import slice
-from keras_onnxruntime.src.ops.core import slice_update
-from keras_onnxruntime.src.ops.core import stop_gradient
-from keras_onnxruntime.src.ops.core import switch
-from keras_onnxruntime.src.ops.core import unstack
-from keras_onnxruntime.src.ops.core import while_loop
+from keras_onnxruntime.src.tensor import wrap_module_eager_outputs
+
+wrap_module_eager_outputs(
+    core,
+    exclude=(
+        "cap_to_32bit",
+        "is_tensor",
+        "convert_to_numpy",
+        "shape",
+        "compute_output_spec",
+        "device_scope",
+        "grad",
+        "custom_gradient",
+        "remat",
+    ),
+)
+for _ops_mod in (image, linalg, math, nn, numpy):
+    wrap_module_eager_outputs(_ops_mod)
+
+from keras_onnxruntime.src.ops.core import associative_scan  # noqa: E402
+from keras_onnxruntime.src.ops.core import cast  # noqa: E402
+from keras_onnxruntime.src.ops.core import cond  # noqa: E402
+from keras_onnxruntime.src.ops.core import convert_to_numpy  # noqa: E402
+from keras_onnxruntime.src.ops.core import convert_to_tensor  # noqa: E402
+from keras_onnxruntime.src.ops.core import custom_gradient  # noqa: E402
+from keras_onnxruntime.src.ops.core import fori_loop  # noqa: E402
+from keras_onnxruntime.src.ops.core import grad  # noqa: E402
+from keras_onnxruntime.src.ops.core import is_tensor  # noqa: E402
+from keras_onnxruntime.src.ops.core import map  # noqa: E402
+from keras_onnxruntime.src.ops.core import remat  # noqa: E402
+from keras_onnxruntime.src.ops.core import scan  # noqa: E402
+from keras_onnxruntime.src.ops.core import scatter  # noqa: E402
+from keras_onnxruntime.src.ops.core import scatter_update  # noqa: E402
+from keras_onnxruntime.src.ops.core import shape  # noqa: E402
+from keras_onnxruntime.src.ops.core import slice  # noqa: E402
+from keras_onnxruntime.src.ops.core import slice_update  # noqa: E402
+from keras_onnxruntime.src.ops.core import stop_gradient  # noqa: E402
+from keras_onnxruntime.src.ops.core import switch  # noqa: E402
+from keras_onnxruntime.src.ops.core import unstack  # noqa: E402
+from keras_onnxruntime.src.ops.core import vectorized_map  # noqa: E402
+from keras_onnxruntime.src.ops.core import while_loop  # noqa: E402
 
 __all__ = [
+    "associative_scan",
     "cast",
     "cond",
     "convert_to_numpy",
@@ -35,10 +59,12 @@ __all__ = [
     "image",
     "is_tensor",
     "linalg",
+    "map",
     "math",
     "nn",
     "numpy",
     "remat",
+    "scan",
     "scatter",
     "scatter_update",
     "shape",
@@ -47,5 +73,6 @@ __all__ = [
     "stop_gradient",
     "switch",
     "unstack",
+    "vectorized_map",
     "while_loop",
 ]

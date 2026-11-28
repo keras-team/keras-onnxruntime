@@ -812,3 +812,508 @@ def test_secondary_ops_dynamic_tile_cumprod_cross_entropy_and_fp16_parity():
             np.testing.assert_allclose(
                 traced_lp.astype("float32"), 0.0, atol=1e-3
             )
+
+
+class _TokenIdPacker(keras.layers.Layer):
+    """Mirrors the flags of KerasHub's `PreprocessingLayer`."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._convert_input_args = False
+        self._allow_non_tensor_positional_args = True
+
+    def call(self, inputs):
+        return ops.convert_to_tensor([[int(v) for v in row] for row in inputs])
+
+
+class _MultimodalLossLayer(keras.layers.Layer):
+    """Exercises both PreprocessingLayer mixed dict inputs and MoE add_loss."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._convert_input_args = False
+        self._allow_non_tensor_positional_args = True
+
+    def call(self, inputs):
+        img = ops.convert_to_tensor(inputs["images"], dtype="float32")
+        loss = 0.01 * ops.mean(img)
+        assert ops.is_tensor(loss)
+        self.add_loss(loss)
+        return ops.sum(img, axis=(0, 1))
+
+
+def test_numpy_scalars_are_not_tensors_in_nested_layer_args():
+    assert not ops.is_tensor(np.array(3, "int32"))
+    assert not ops.is_tensor(np.ones((2,), "float32"))
+    assert not ops.is_tensor(np.int32(3))
+    assert not ops.is_tensor(np.float32(1.5))
+
+    t = ops.convert_to_tensor(np.ones((2, 3), "float32"))
+    assert ops.is_tensor(t) and not isinstance(t, np.ndarray)
+    assert t.shape == (2, 3) and t.dtype == np.float32
+    np_copy = t.numpy()
+    assert isinstance(np_copy, np.ndarray) and np_copy.flags.writeable
+    with pytest.raises(ValueError, match="read-only"):
+        t[0, 0] = 5.0
+
+    # Scalar ops preserve ONNXTensor so Layer.add_loss(0.01 * aux_loss) never
+    # unboxes to np.float32, and mixed prompt+image dicts work in Layers.
+    scalar_prod = 0.01 * ops.sum(t)
+    assert ops.is_tensor(scalar_prod) and scalar_prod.shape == ()
+    assert ops.is_tensor(ops.convert_to_tensor(3, "int32")[()])
+    assert not ops.is_tensor(ops.convert_to_numpy(t))
+    assert ops.convert_to_numpy(keras.Variable(0.0)).shape == ()
+    assert ops.convert_to_numpy(np.float32(0.0)).shape == ()
+    assert ops.convert_to_numpy(ops.transpose(t)).flags.c_contiguous
+
+    # Eager ONNXTensor inputs work in stride/in-place/SeedSequence ops.
+    seq = keras.ops.extract_sequences(ops.arange(10, dtype="float32"), 4, 2)
+    assert ops.is_tensor(seq) and seq.shape == (4, 4)
+    aff = keras.ops.image.affine_transform(
+        ops.ones((1, 4, 4, 3), "float32"),
+        ops.convert_to_tensor(
+            [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0], "float32"
+        ),
+    )
+    assert ops.is_tensor(aff) and aff.shape == (1, 4, 4, 3)
+    ela = keras.ops.image.elastic_transform(
+        ops.ones((1, 4, 4, 3), "float32"), seed=keras.random.SeedGenerator(42)
+    )
+    assert ops.is_tensor(ela) and ela.shape == (1, 4, 4, 3)
+
+    # Eager ONNXTensor yields to symbolic KerasTensor in Functional API ops.
+    kt_in = keras.Input(batch_shape=(2, 3), dtype="float32")
+    c_t = ops.convert_to_tensor([2.0, 3.0, 4.0], "float32")
+    kt_out = c_t * kt_in + keras.layers.Dense(3, activity_regularizer="l2")(kt_in)
+    assert keras.backend.is_keras_tensor(kt_out)
+    assert keras.backend.is_keras_tensor(ops.convert_to_tensor(1.0, "float32") < kt_in)
+
+    mm_layer = _MultimodalLossLayer()
+    mm_out = mm_layer(
+        {
+            "prompts": ["describe this image"],
+            "images": np.ones((4, 4, 3), "uint8"),
+        }
+    )
+    assert ops.is_tensor(mm_out) and len(mm_layer.losses) == 1
+    np.testing.assert_allclose(mm_layer.losses[0], 0.01, rtol=1e-5, atol=1e-5)
+
+    # KerasHub multimodal preprocessors build token id lists that mix Python
+    # ints (special tokens) with `np.int32` scalars (tokenizer output).
+    mixed_ids = [[1, np.int32(11126), np.int32(42), 49189], [1, np.int32(7), 2, 3]]
+    packed = _TokenIdPacker()(mixed_ids)
+    assert ops.is_tensor(packed) and not isinstance(packed, np.ndarray)
+    np.testing.assert_array_equal(
+        packed, np.array([[1, 11126, 42, 49189], [1, 7, 2, 3]], "int32")
+    )
+
+
+def test_pr_d_numpy_ops_eager_and_traced():
+    import inspect
+
+    from keras.src import ops as src_ops
+    from keras.src.ops.ops_test import OPS_MODULES
+    from keras.src.ops.ops_test import op_functions_and_classes
+
+    # 1. Backend signature & op consistency across all 6 Keras ops modules.
+    for mod_name in OPS_MODULES:
+        ops_mod = getattr(src_ops, mod_name)
+        b_mod = getattr(backend.ops, mod_name)
+        for op_fn, _ in op_functions_and_classes(ops_mod):
+            name = op_fn.__name__
+            if hasattr(ops_mod, f"_{name}") or name in (
+                "view_as_complex",
+                "view_as_real",
+                "get_item",
+            ):
+                continue
+            b_fn = getattr(b_mod, name, None)
+            assert b_fn is not None, f"Missing op `{mod_name}.{name}`"
+            if name != "multi_hot":
+                assert inspect.signature(b_fn) == inspect.signature(op_fn), (
+                    f"Signature mismatch on `{mod_name}.{name}`"
+                )
+
+    # 2. Eager vs traced ONNX parity across newly added numpy ops & bug fixes.
+    f_a = np.array([[1.5, -2.0, 3.0], [0.5, 4.0, -1.5]], "float32")
+    f_b = np.array([[0.5, 2.0, -1.0], [-1.5, 1.0, 2.5]], "float32")
+    v3_a = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], "float32")
+    v3_b = np.array([[0.5, -1.0, 2.0], [1.5, 0.0, -2.0]], "float32")
+    i_a = np.array([[12, 18, 0], [7, 15, 21]], "int32")
+    i_b = np.array([[8, 24, 5], [14, 10, 6]], "int32")
+
+    cases = [
+        (lambda x, y: ops.hstack([x, y]), (f_a, f_b)),
+        (lambda x: ops.nan_to_num(x), (np.array([True, False, True], "bool"),)),
+        (lambda x: ops.bitwise_left_shift(x, 2), (np.array([1, 3, 5], "int8"),)),
+        (lambda x: ops.bitwise_right_shift(x, 1), (np.array([4, 8, 16], "uint16"),)),
+        (lambda x, y: ops.append(x, y, axis=1), (f_a, f_b)),
+        (lambda x, w: ops.average(x, axis=1, weights=w), (f_a, np.array([1.0, 2.0, 3.0], "float32"))),
+        (ops.heaviside, (np.array([-1.5, 0.0, 2.0], "float32"), np.array([0.25, 0.5, 0.75], "float32"))),
+        (ops.logaddexp, (f_a, f_b)),
+        (ops.logaddexp2, (f_a, f_b)),
+        (ops.cross, (v3_a, v3_b)),
+        (ops.kron, (np.array([[1.0, 2.0], [3.0, 4.0]], "float32"), np.array([[0.5, -1.0]], "float32"))),
+        (ops.lcm, (i_a, i_b)),
+        (lambda x, y: ops.isin(x, y), (np.array([[1, 2, 3], [4, 5, 6]], "int32"), np.array([2, 6, 9], "int32"))),
+        (lambda x, y: ops.isin(x, y, invert=True), (np.array([1.0, 2.0, 3.0], "float32"), np.array([2.0], "float32"))),
+        (ops.ldexp, (np.array([1.5, -0.75, 0.0, 1e30], "float32"), np.array([3, -2, 10, -200], "int32"))),
+        (
+            ops.nextafter,
+            (
+                np.array([0.0, -0.0, 1.0, np.finfo("float32").tiny, np.inf, -np.inf, np.nan], "float32"),
+                np.array([1.0, -1.0, 2.0, 0.0, -np.inf, np.inf, 1.0], "float32"),
+            ),
+        ),
+        (
+            ops.nextafter,
+            (
+                np.array([0.0, 1.0, np.finfo("float16").tiny, np.inf, -np.inf], "float16"),
+                np.array([1.0, 0.0, 0.0, -np.inf, np.inf], "float16"),
+            ),
+        ),
+        (lambda x: ops.rot90(x, k=1), (f_a,)),
+        (lambda x: ops.rot90(x, k=3), (f_a,)),
+        (lambda x: ops.ptp(x, axis=1), (f_a,)),
+        (lambda x: ops.diff(x, n=2, axis=1), (np.array([[1.0, 4.0, 9.0, 16.0]], "float32"),)),
+        (ops.sinc, (np.array([-1.0, -0.5, 0.0, 0.5, 2.0], "float32"),)),
+        (ops.i0, (np.array([0.0, 1.0, 3.75, 6.0], "float32"),)),
+        (lambda y: ops.trapezoid(y, dx=0.5, axis=1), (f_a,)),
+        (lambda x: ops.vander(x, N=4, increasing=True), (np.array([1.0, 2.0, 3.0], "float32"),)),
+        (lambda x: ops.tri(ops.shape(x)[0], M=4, k=1, dtype="float32"), (np.zeros((3,), "float32"),)),
+        (
+            lambda s, v: ops.searchsorted(s, v, side="right"),
+            (np.array([1.0, 3.0, 5.0, 7.0], "float32"), np.array([[0.0, 3.0, 8.0]], "float32")),
+        ),
+        (
+            ops.digitize,
+            (np.array([0.2, 6.4, 3.0, 1.6], "float32"), np.array([0.0, 1.0, 2.5, 4.0, 10.0], "float32")),
+        ),
+        (
+            lambda a, b: ops.select([a > 1.0, a < 0.0], [a * 2.0, b], default=-1.0),
+            (f_a, f_b),
+        ),
+        (lambda idx: ops.unravel_index(idx, (3, 4)), (np.array([0, 5, 11], "int32"),)),
+        (
+            lambda x, w: ops.bincount(x, weights=w, minlength=6),
+            (np.array([0, 1, 1, 3, 2], "int32"), np.array([0.5, 1.0, 2.0, 1.5, 0.25], "float32")),
+        ),
+        (lambda x: ops.bincount(x, minlength=6), (np.array([0, 1, 1, 3, 2], "int32"),)),
+        (
+            lambda idx, v: ops.scatter(idx, v, (5,)),
+            (np.array([[1], [3], [1]], "int32"), np.array([2, 4, 5], "int32")),
+        ),
+        (lambda x: ops.histogram(x, bins=4, range=(0.0, 4.0)), (np.array([-1.0, 0.5, 1.5, 4.0, 9.0], "float32"),)),
+        (
+            lambda x: ops.quantile(x, np.array([0.25, 0.75], "float32"), axis=1, keepdims=True),
+            (np.arange(12, dtype="float32").reshape(3, 4),),
+        ),
+        (
+            lambda x: ops.percentile(x, np.array([25.0, 50.0], "float32"), axis=1, method="midpoint"),
+            (np.arange(12, dtype="float32").reshape(3, 4),),
+        ),
+        (lambda x: ops.median(x, axis=1), (np.arange(12, dtype="float32").reshape(3, 4),)),
+        (
+            lambda x: ops.unique(x, return_index=True, return_inverse=True, return_counts=True),
+            (np.array([3, 1, 2, 1, 3, 2], "int32"),),
+        ),
+        (
+            lambda x: ops.unique(x, size=5, fill_value=-1, return_counts=True),
+            (np.array([3, 1, 2, 1], "int32"),),
+        ),
+        (
+            lambda x: ops.unique(x),
+            (np.array([True, False, True], "bool"),),
+        ),
+        (
+            lambda x: ops.view(x, "int32"),
+            (
+                np.array(
+                    [[1.0, -2.5, 0.0, -0.0, np.finfo("float32").smallest_subnormal]],
+                    "float32",
+                ),
+            ),
+        ),
+        (lambda x: ops.view(x, "uint8"), (np.array([[0x0102, 0x0304]], "uint16"),)),
+        (lambda x: ops.view(x, "float32"), (np.array([[0, 0, 128, 63, 0, 0, 0, 192]], "uint8"),)),
+    ]
+
+    for fn, args in cases:
+        eager = fn(*args)
+        traced, _ = run_traced(fn, *args)
+        eager_list = list(eager) if isinstance(eager, (list, tuple)) else [eager]
+        assert len(traced) == len(eager_list)
+        for got, exp_raw in zip(traced, eager_list):
+            exp = np.asarray(exp_raw)
+            assert got.dtype == exp.dtype, f"dtype {got.dtype} != {exp.dtype}"
+            assert got.shape == exp.shape, f"shape {got.shape} != {exp.shape}"
+            if np.issubdtype(exp.dtype, np.floating):
+                np.testing.assert_allclose(
+                    got, exp, rtol=1e-4, atol=1e-4, equal_nan=True
+                )
+            else:
+                np.testing.assert_array_equal(got, exp)
+
+    # Window functions & vectorize eager checks + Unique guardrail check.
+    np.testing.assert_allclose(ops.bartlett(6), np.bartlett(6).astype("float32"), rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(ops.kaiser(6, 5.0), np.kaiser(6, 5.0).astype("float32"), rtol=1e-5, atol=1e-5)
+    vfn = ops.vectorize(lambda z: z + 1)
+    np.testing.assert_array_equal(vfn(np.array([1, 2, 3])), np.array([2, 3, 4]))
+    with pytest.raises(NotImplementedError, match="Unique"):
+        numpy_ops.unique(placeholder((4,), "uint64"))
+
+
+def test_pr_d_nn_core_and_random_ops_eager_and_traced():
+    # 1. NN ops: sparsemax, multi_hot, psnr, depth_to_space, space_to_depth,
+    # fold, adaptive_average_pool, adaptive_max_pool, ctc_loss, ctc_decode.
+    logits = np.array([[1.2, -0.5, 0.3, 2.1], [-0.2, 0.8, 0.8, -1.0]], "float32")
+    img1 = np.arange(32, dtype="float32").reshape(1, 4, 4, 2) / 32.0
+    img2 = img1 + 0.05
+    d2s_in = np.arange(32, dtype="float32").reshape(1, 2, 2, 8)
+    patches = np.arange(36, dtype="float32").reshape(1, 4, 9)
+    ctc_logits = np.array(
+        [
+            [[0.1, 2.0, 0.2, -1.0], [2.5, 0.1, 0.0, -0.5], [0.2, 0.1, 2.2, -0.3], [0.1, 0.2, 2.1, -0.4]],
+            [[2.0, 0.1, 0.2, -0.5], [0.1, 0.2, 0.3, 2.4], [1.8, 0.2, 0.1, -0.2], [0.0, 1.9, 0.2, -0.1]],
+        ],
+        dtype="float32",
+    )
+    ctc_targets = np.array([[1, 2], [3, 1]], dtype="int32")
+    ctc_tlen = np.array([2, 2], dtype="int32")
+    ctc_olen = np.array([4, 4], dtype="int32")
+
+    nn_cases = [
+        (ops.sparsemax, (logits,)),
+        (lambda x: ops.multi_hot(x, num_classes=5), (np.array([[1, 3], [0, 4]], "int32"),)),
+        (lambda a, b: ops.psnr(a, b, max_val=1.0), (img1, img2)),
+        (lambda x: ops.depth_to_space(x, 2, data_format="channels_last"), (d2s_in,)),
+        (lambda x: ops.space_to_depth(x, 2, data_format="channels_last"), (np.arange(32, dtype="float32").reshape(1, 4, 4, 2),)),
+        (lambda x: nn_ops.fold(x, output_size=(4, 4), kernel_size=(2, 2), stride=1), (patches,)),
+        (
+            lambda x: nn_ops.unfold(x, kernel_size=(2, 3), dilation=(1, 2), padding=1, stride=(2, 1)),
+            (np.arange(120, dtype="float32").reshape(1, 2, 6, 10),),
+        ),
+        (lambda x: nn_ops.adaptive_average_pool(x, output_size=(2, 2)), (np.arange(72, dtype="float32").reshape(1, 6, 6, 2),)),
+        (lambda x: nn_ops.adaptive_max_pool(x, output_size=(2, 3)), (np.arange(72, dtype="float32").reshape(1, 6, 6, 2),)),
+        (ops.ctc_loss, (ctc_targets, ctc_logits, ctc_tlen, ctc_olen)),
+        (lambda x, seq_len: ops.ctc_decode(x, seq_len, strategy="greedy"), (ctc_logits, ctc_olen)),
+    ]
+    for fn, args in nn_cases:
+        eager = fn(*args)
+        traced, _ = run_traced(fn, *args)
+        eager_list = list(eager) if isinstance(eager, (list, tuple)) else [eager]
+        for got, exp_raw in zip(traced, eager_list):
+            exp = np.asarray(exp_raw)
+            assert got.dtype == exp.dtype and got.shape == exp.shape
+            np.testing.assert_allclose(got, exp, rtol=1e-4, atol=1e-4)
+
+    beam_dec, beam_sc = ops.ctc_decode(
+        ctc_logits, ctc_olen, strategy="beam_search", beam_width=4, top_paths=2
+    )
+    assert np.asarray(beam_dec).shape == (2, 2, 4)
+    assert np.asarray(beam_sc).shape == (2, 2)
+
+    # 2. Core higher-order ops: scan, map, vectorized_map, associative_scan.
+    xs_seq = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], "float32")
+    init_c = np.array([0.5, -0.5], "float32")
+
+    def scan_fn(c, xs):
+        return ops.scan(lambda acc, el: (acc + el, acc * el), c, xs)
+
+    def scan_rev_fn(c, xs):
+        return ops.scan(lambda acc, el: (acc + el, acc + el), c, xs, reverse=True)
+
+    for s_fn in (scan_fn, scan_rev_fn):
+        e_c, e_y = s_fn(init_c, xs_seq)
+        (t_c, t_y), _ = run_traced(s_fn, init_c, xs_seq)
+        np.testing.assert_allclose(t_c, np.asarray(e_c), rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose(t_y, np.asarray(e_y), rtol=1e-5, atol=1e-5)
+
+    for ho_fn in (
+        lambda xs: ops.map(lambda row: row * 2.0 + 1.0, xs),
+        lambda xs: ops.vectorized_map(lambda row: ops.sum(row, keepdims=True), xs),
+        lambda xs: ops.associative_scan(ops.add, xs, axis=0),
+        lambda xs: ops.associative_scan(ops.add, xs, reverse=True, axis=0),
+    ):
+        e_out = np.asarray(ho_fn(xs_seq))
+        (t_out,), _ = run_traced(ho_fn, xs_seq)
+        np.testing.assert_allclose(t_out, e_out, rtol=1e-5, atol=1e-5)
+
+    # 3. Random ops: shuffle, gamma, beta, binomial (eager & traced shapes/bounds/dtypes).
+    arr_shuf = np.arange(12, dtype="float32").reshape(4, 3)
+    e_shuf = np.asarray(keras.random.shuffle(arr_shuf, axis=0, seed=7))
+    (t_shuf,), _ = run_traced(lambda z: keras.random.shuffle(z, axis=0, seed=7), arr_shuf)
+    assert e_shuf.shape == (4, 3) and t_shuf.shape == (4, 3)
+    np.testing.assert_array_equal(np.sort(t_shuf, axis=0), arr_shuf)
+
+    for r_fn, arg, check_fn in [
+        (
+            lambda a: keras.random.gamma((32, 4), a, dtype="float32", seed=13),
+            np.array([0.5, 1.5, 2.5, 0.8], "float32"),
+            lambda out: np.all(out > 0.0),
+        ),
+        (
+            lambda a: keras.random.beta((32, 4), a, 2.0, dtype="float32", seed=17),
+            np.array([0.5, 1.5, 2.5, 0.8], "float32"),
+            lambda out: np.all((out >= 0.0) & (out <= 1.0)),
+        ),
+        (
+            lambda p: keras.random.binomial((32, 4), 10, p, dtype="float32", seed=19),
+            np.array([0.2, 0.5, 0.8, 1.0], "float32"),
+            lambda out: np.all((out >= 0.0) & (out <= 10.0)),
+        ),
+    ]:
+        e_r = np.asarray(r_fn(arg))
+        (t_r,), _ = run_traced(r_fn, arg)
+        assert e_r.shape == (32, 4) and t_r.shape == (32, 4)
+        assert e_r.dtype == np.float32 and t_r.dtype == np.float32
+        assert check_fn(e_r) and check_fn(t_r)
+
+
+def test_pr_d_review_regressions(monkeypatch):
+    from keras_onnxruntime.src.compiler import tensor as compiler_tensor
+
+    assert {"associative_scan", "map", "scan", "vectorized_map"}.issubset(
+        set(backend_ops.__all__)
+    )
+
+    # 1. Dynamic-length associative_scan with axis != 0 and axis-aware f.
+    x_ax1 = placeholder((None, None, 2), "float32")
+    row_mask = np.array([[[1.0]], [[1.0]], [[0.0]]], dtype="float32")
+
+    def scan_ax1_fn(a, b):
+        return ops.where(row_mask > 0.0, a + b, ops.maximum(a, b))
+
+    out_ax1 = ops.associative_scan(scan_ax1_fn, x_ax1, axis=1)
+    sess1, in1 = build_session([x_ax1], [out_ax1])
+    for arr in (
+        np.arange(24, dtype="float32").reshape(3, 4, 2) * 0.1 + 0.5,
+        np.arange(6, dtype="float32").reshape(3, 1, 2),
+        np.empty((3, 0, 2), dtype="float32"),
+    ):
+        (got1,) = run_session(sess1, in1, [arr])
+        exp1 = np.asarray(ops.associative_scan(scan_ax1_fn, arr, axis=1))
+        np.testing.assert_allclose(got1, exp1, rtol=1e-5, atol=1e-5)
+
+    x_ax_neg = placeholder((None, 3, None), "float32")
+    mid_mask = np.array([[[1.0], [0.0], [1.0]]], dtype="float32")
+
+    def scan_neg_fn(a, b):
+        return ops.where(mid_mask > 0.0, a + b, ops.minimum(a, b))
+
+    out_neg = ops.associative_scan(scan_neg_fn, x_ax_neg, axis=-1, reverse=True)
+    sess_neg, in_neg = build_session([x_ax_neg], [out_neg])
+    arr_neg = np.arange(24, dtype="float32").reshape(2, 3, 4) * 0.25
+    (got_neg,) = run_session(sess_neg, in_neg, [arr_neg])
+    exp_neg = np.asarray(
+        ops.associative_scan(scan_neg_fn, arr_neg, axis=-1, reverse=True)
+    )
+    np.testing.assert_allclose(got_neg, exp_neg, rtol=1e-5, atol=1e-5)
+
+    # 2. Eager & traced length-0 scan on bfloat16.
+    bf_init = np.zeros((2,), dtype=ml_dtypes.bfloat16)
+    bf_xs0 = np.empty((0, 2), dtype=ml_dtypes.bfloat16)
+    e_c0, e_y0 = ops.scan(lambda c, el: (c + el, el * 2.0), bf_init, bf_xs0)
+    assert e_c0.dtype == ml_dtypes.bfloat16 and np.asarray(e_y0).shape == (0, 2)
+    assert np.asarray(e_y0).dtype == ml_dtypes.bfloat16
+    c_ph = placeholder((2,), "bfloat16")
+    xs_ph = placeholder((None, 2), "bfloat16")
+    sess_bf0, in_bf0 = build_session(
+        [c_ph, xs_ph], ops.scan(lambda c, el: (c + el, el * 2.0), c_ph, xs_ph)
+    )
+    t_c0, t_y0 = run_session(sess_bf0, in_bf0, [bf_init, bf_xs0])
+    assert t_c0.dtype == ml_dtypes.bfloat16 and t_y0.shape == (0, 2)
+    assert t_y0.dtype == ml_dtypes.bfloat16
+
+    # 3. Dynamic empty (None,) -> (0,) bincount, histogram, segment_min.
+    bc_ph = placeholder((None,), "int32")
+    sess_bc, in_bc = build_session([bc_ph], [ops.bincount(bc_ph, minlength=4)])
+    np.testing.assert_array_equal(
+        run_session(sess_bc, in_bc, [np.empty((0,), "int32")])[0],
+        np.zeros((4,), "int32"),
+    )
+    np.testing.assert_array_equal(
+        run_session(sess_bc, in_bc, [np.array([1, 3, 1], "int32")])[0],
+        np.array([0, 2, 0, 1], "int32"),
+    )
+
+    h_ph = placeholder((None,), "float32")
+    sess_h, in_h = build_session([h_ph], list(ops.histogram(h_ph, bins=4)))
+    hc0, he0 = run_session(sess_h, in_h, [np.empty((0,), "float32")])
+    exp_hc0, exp_he0 = np.histogram(np.empty((0,), "float32"), bins=4)
+    np.testing.assert_array_equal(hc0, exp_hc0)
+    np.testing.assert_allclose(he0, exp_he0, rtol=1e-5, atol=1e-5)
+
+    # 4. Symbolic ops.view rejects unsupported float64 cleanly instead of mis-encoding.
+    with pytest.raises(NotImplementedError, match="float64"):
+        numpy_ops.view(placeholder((4,), "float64"), "uint64")
+    with monkeypatch.context() as mp:
+        mp.setattr(keras.src.backend.config, "x64_mode", lambda: "explicit_x64")
+        with pytest.raises(NotImplementedError, match="float64"):
+            numpy_ops.view(placeholder((4,), "uint64"), "float64")
+    (v_i32,), _ = run_traced(
+        lambda z: ops.view(z, "uint8"), np.array([[1, 2]], "int32")
+    )
+    assert v_i32.shape == (1, 8) and v_i32.dtype == np.uint8
+    np.testing.assert_array_equal(
+        v_i32, np.array([[1, 2]], "int32").view("uint8")
+    )
+    sess_i64, in_i64 = build_session(
+        [ph := placeholder((None, 2), "int64")], [ops.view(ph, "uint8")]
+    )
+    (v_i64,) = run_session(sess_i64, in_i64, [np.array([[1, 2]], "int64")])
+    np.testing.assert_array_equal(
+        v_i64, np.array([[1, 2]], "int64").view("uint8")
+    )
+
+    sd_ph = placeholder((None,), "float32")
+    ss_ph = placeholder((None,), "int32")
+    sess_sm0, in_sm0 = build_session(
+        [sd_ph, ss_ph], [ops.segment_min(sd_ph, ss_ph)]
+    )
+    (sm0_out,) = run_session(
+        sess_sm0,
+        in_sm0,
+        [np.empty((0,), "float32"), np.empty((0,), "int32")],
+    )
+    assert sm0_out.shape == (0,) and sm0_out.dtype == np.float32
+
+    # 5. CUDA ScatterElements lowering preserves INT_MAX & >2**24 int32 precision.
+    monkeypatch.setattr(compiler_tensor, "_uses_cuda_ep", lambda: True)
+    seg_d = np.array([2147483647, 50000003, 50000001], "int32")
+    seg_ids = np.array([1, 2, 2], "int32")
+    (seg_out,), _ = run_traced(
+        lambda d, s: ops.segment_min(d, s, num_segments=4), seg_d, seg_ids
+    )
+    assert seg_out.dtype == np.int32
+    np.testing.assert_array_equal(
+        seg_out, np.array([2147483647, 2147483647, 50000001, 2147483647], "int32")
+    )
+
+    seg_2d = np.array([[2147483647, 5], [50000003, 9], [50000001, 2]], "int32")
+    (seg2_out,), _ = run_traced(
+        lambda d, s: ops.segment_min(d, s, num_segments=4), seg_2d, seg_ids
+    )
+    np.testing.assert_array_equal(
+        seg2_out,
+        np.array(
+            [
+                [2147483647, 2147483647],
+                [2147483647, 5],
+                [50000001, 2],
+                [2147483647, 2147483647],
+            ],
+            "int32",
+        ),
+    )
+
+    (sc_out,), _ = run_traced(
+        lambda i, v: ops.scatter(i, v, (2, 3)),
+        np.array([[0, -1], [1, 1], [0, 2]], "int32"),
+        np.array([100000003, 7, 2], "int32"),
+    )
+    np.testing.assert_array_equal(
+        sc_out, np.array([[0, 0, 100000005], [0, 7, 0]], "int32")
+    )
+
+
