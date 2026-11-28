@@ -664,3 +664,20 @@ def test_importing_keras_onnxruntime_before_keras_avoids_circular_import():
         check=False,
     )
     assert res.returncode == 0, res.stderr
+
+
+def test_missing_onnxruntime_raises_install_extras_hint(monkeypatch):
+    from keras_onnxruntime.src.compiler import providers as providers_mod
+
+    monkeypatch.setattr(providers_mod, "ort", None)
+    with pytest.raises(
+        ImportError,
+        match=r'keras-onnxruntime\[cpu\].*keras-onnxruntime\[gpu\]',
+    ):
+        providers_mod.resolve_providers()
+    with pytest.raises(
+        ImportError,
+        match=r'keras-onnxruntime\[cpu\].*keras-onnxruntime\[gpu\]',
+    ):
+        x = placeholder((2,), "float32")
+        build_session([x], [x + 1.0])

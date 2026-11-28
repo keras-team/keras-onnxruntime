@@ -14,7 +14,6 @@ import numpy as np
 from keras.src.backend.common import standardize_dtype
 from onnx import helper
 
-
 _NEXT_NODE_UID = 0
 _TRACING_DEPTH = 0
 _TRACING_PAUSED = 0

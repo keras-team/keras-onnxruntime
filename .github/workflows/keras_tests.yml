@@ -63,4 +63,4 @@ jobs:
 
       - name: Run Tests
         working-directory: ./keras
-        run: pytest keras -n auto --dist loadscope --ignore keras/src/applications --ignore keras/src/wrappers
+        run: pytest keras -n auto --dist loadfile --ignore keras/src/applications --ignore keras/src/wrappers

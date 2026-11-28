@@ -1,4 +1,5 @@
 # ONNX Runtime backend
+ml_dtypes
 numpy
 onnx
 onnxruntime

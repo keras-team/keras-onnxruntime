@@ -25,17 +25,6 @@ def _load_exclusions():
     return exact, prefixes
 
 
-def pytest_configure(config):
-    del config
-    if keras.config.backend() == "onnxruntime":
-        keras.Model.fit = lambda *args, **kwargs: pytest.skip(
-            "Model.fit() is not supported on the inference-only onnxruntime backend"
-        )
-        keras.Model.train_on_batch = lambda *args, **kwargs: pytest.skip(
-            "Model.train_on_batch() is not supported on the inference-only onnxruntime backend"
-        )
-
-
 def pytest_collection_modifyitems(config, items):
     del config
     if keras.config.backend() != "onnxruntime":

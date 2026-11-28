@@ -16,24 +16,22 @@ An ONNX Runtime pluggable inference backend for **Keras 3** and **KerasHub**.
 
 ## Installation
 
+`keras-onnxruntime` separates its CPU and NVIDIA GPU runtimes into optional extras (`[cpu]` and `[gpu]`) so `onnxruntime` and `onnxruntime-gpu` never conflict in the same environment.
+
 ### CPU (Standalone or Notebook)
 
 ```bash
-pip install -U "git+https://github.com/keras-team/keras.git"
-pip install -U "keras-onnxruntime[kerashub] @ git+https://github.com/laxmareddyp/keras-onnxruntime.git"
+pip install -U "keras>=3.16.0.dev0"
+pip install -U "keras-onnxruntime[cpu,kerashub] @ git+https://github.com/laxmareddyp/keras-onnxruntime.git"
 pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
 ```
 
 ### NVIDIA CUDA GPU / Google Colab
 
 ```bash
-pip install -U "git+https://github.com/keras-team/keras.git"
-pip install -U "keras-onnxruntime[kerashub] @ git+https://github.com/laxmareddyp/keras-onnxruntime.git"
+pip install -U "keras>=3.16.0.dev0"
+pip install -U "keras-onnxruntime[gpu,kerashub] @ git+https://github.com/laxmareddyp/keras-onnxruntime.git"
 pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
-
-# Replace CPU onnxruntime with CUDA + cuDNN runtime wheels
-pip uninstall -y onnxruntime
-pip install -U "onnxruntime-gpu[cuda,cudnn]"
 ```
 
 > **Note (Google Colab):** If `keras` was already imported in the notebook session before installing, click **Runtime -> Restart session** before running model code.
@@ -42,7 +40,7 @@ pip install -U "onnxruntime-gpu[cuda,cudnn]"
 
 ```bash
 pip install -U "git+https://github.com/keras-team/keras.git"
-pip install -e ".[dev,kerashub]"
+pip install -e ".[cpu,dev,kerashub]"
 pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
 ```
 
@@ -86,7 +84,7 @@ with keras.device("cpu"):
 
 ### KerasHub Pretrained Models (`compile`, `predict`, & `generate`)
 
-> **Note:** `model.predict()` and `model.evaluate()` compile to ONNX Runtime automatically via Keras 3's `Trainer`. Attaching `model.generate_function = keras_onnxruntime.make_generate_function(...)` compiles autoregressive `.generate()` into an ONNX `Loop` graph today and will happen automatically once the generic backend generation hook lands in `keras-hub`.
+> **Note:** Both `model.predict()` / `model.evaluate()` and autoregressive / diffusion `model.generate()` compile to ONNX Runtime automatically via Keras 3.16's `Trainer` and KerasHub's pluggable backend generation hook (`keras_onnxruntime.src.keras_hub.make_generate_function`).
 
 #### 1. `Qwen3CausalLM` — Decoder-Only Text LLM (Ungated Hugging Face Hub)
 
@@ -108,10 +106,7 @@ qwen.compile(sampler="greedy")
 # Compiled ONNX Runtime predict()
 logits = qwen.predict(["The capital of France is"])
 
-# Compiled ONNX Runtime generate()
-qwen.generate_function = keras_onnxruntime.make_generate_function(
-    qwen, qwen.generate_step, static_argnames=("stop_token_ids",)
-)
+# Compiled ONNX Runtime generate() — zero manual hook setup required
 print(qwen.generate("The capital of France is", max_length=32))
 ```
 
@@ -124,16 +119,12 @@ os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
 os.environ["KERAS_BACKEND"] = "onnxruntime"
 
 import keras_hub
-import keras_onnxruntime
 import numpy as np
 
 vlm = keras_hub.models.SmolVLM2CausalLM.from_preset(
     "hf://HuggingFaceTB/SmolVLM2-256M-Video-Instruct"
 )
 vlm.compile(sampler="greedy")
-vlm.generate_function = keras_onnxruntime.make_generate_function(
-    vlm, vlm.generate_step, static_argnames=("stop_token_ids",)
-)
 
 image = np.zeros((384, 384, 3), dtype="uint8")
 response = vlm.generate(
@@ -163,7 +154,6 @@ os.environ["KERAS_BACKEND"] = "onnxruntime"
 
 import keras
 import keras_hub
-import keras_onnxruntime
 
 keras.config.set_dtype_policy("bfloat16")
 gemma4_lm = keras_hub.models.Gemma4CausalLM.from_preset("gemma4_instruct_2b")
@@ -178,9 +168,6 @@ logits = gemma4_lm.predict(
 )
 
 # Compiled ONNX Runtime generate()
-gemma4_lm.generate_function = keras_onnxruntime.make_generate_function(
-    gemma4_lm, gemma4_lm.generate_step, static_argnames=("stop_token_ids",)
-)
 print(
     gemma4_lm.generate(
         "Explain ONNX Runtime in two sentences.",
@@ -191,10 +178,10 @@ print(
 
 ## Architecture & Operator Coverage
 
-- **`keras_onnxruntime/src/compiler/` & `compile_generate.py`**: Symbolic `ONNXKerasTensor` graph recorder (`Loop` / `If` subgraphs, `bfloat16` / `float16` auto-fallback, fancy & boolean indexing), ONNX opset 18 dtype/schema guardrails, topological builder (`IR v9`), execution-provider discovery & `keras.device(...)` scoping (`providers.py`), zero-copy external-initializer `onnxruntime.InferenceSession` compiler, and `make_generate_function`.
-- **`keras_onnxruntime/src/numpy.py`**: Elementwise arithmetic & trig, Keras dtype promotion, comparisons & logical ops, `where` (1-arg & 3-arg), `nonzero`, `broadcast_arrays`, `slogdet`, `divide_no_nan`, reductions (`sum`, `prod`, `mean`, `var`, `std`, `max`, `min`, `any`, `all`, `argmax`, `argmin`, `cumsum`, `cumprod`), rounding & predicates (`floor`, `ceil`, `round`, `isnan`, `isinf`, `isfinite`), tensor manipulation (`reshape`, `transpose`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `split`, `tile`, `repeat`, `pad`, `flip`, `take`, `take_along_axis`, `broadcast_to`, `tril`, `triu`, `eye`, `identity`, `diag`), and contractions (`matmul`, `dot`, `tensordot`, `einsum`).
-- **`keras_onnxruntime/src/nn.py`**: 1D/2D/3D `conv`, `depthwise_conv`, `separable_conv`, `conv_transpose`, `max_pool`, `average_pool`, fused & general `layer_normalization`, `rms_normalization`, `batch_normalization`, `moments`, `one_hot`, `dot_product_attention` (MHA, GQA, MQA, causal, masked), `softmax`, `log_softmax`, `gelu`, `silu`/`swish`, `relu`, `relu6`, `elu`, `selu`, `leaky_relu`, `softplus`, `log_sigmoid`, `hard_sigmoid`, `hard_silu`/`hard_swish`, and `squareplus`.
-- **`keras_onnxruntime/src/math.py`, `linalg.py`, `image.py`, `rnn.py`, `random.py` & `core.py`**: Spectral ops (`fft`, `fft2`, `ifft2`, `rfft`, `irfft`, `stft`, `istft`), special & segment ops (`erf`, `erfinv`, `lgamma`, `digamma`, `igamma`, `igammac`, `bessel_i0e`, `bessel_i1e`, `rsqrt`, `logsumexp`, `top_k`, `in_top_k`, `extract_sequences`, `segment_sum`, `segment_max`), linear algebra (`qr`, `svd`, `cholesky`, `inv`, `solve`, `solve_triangular`, `lu_factor`, `norm`, `matrix_power`, `pinv`, `slogdet`), full `ops.image` (`resize` with bilinear/nearest/bicubic/lanczos3/lanczos5/area & antialiasing, `affine_transform`, `perspective_transform`, `map_coordinates`, `gaussian_blur`, `elastic_transform`, `crop_images`, `pad_images`, `rgb_to_grayscale`, `rgb_to_hsv`, `hsv_to_rgb`), recurrent loops (`rnn`), symbolic & eager `random.*`, `slice`, `slice_update`, `scatter`, `scatter_update`, `while_loop`, `fori_loop`, `cond`, `switch`, and `Trainer`.
+- **`keras_onnxruntime/src/compiler/`, `compile_generate.py`, & `keras_hub.py`**: Symbolic `ONNXKerasTensor` graph recorder (`Loop` / `If` subgraphs, `bfloat16` / `float16` auto-fallback, fancy & boolean indexing), ONNX opset 18 dtype/schema guardrails, topological builder (`IR v9`), execution-provider discovery & `keras.device(...)` scoping (`providers.py`), zero-copy external-initializer `onnxruntime.InferenceSession` compiler, and automatic KerasHub `.generate()` hook (`make_generate_function`).
+- **`keras_onnxruntime/src/ops/numpy.py`**: Elementwise arithmetic & trig/hyperbolic ops, Keras 3.16 dtype promotion (`cap_to_32bit`), comparisons & logical ops, `where` (1-arg & 3-arg), `nonzero`, `broadcast_arrays`, `slogdet`, `divide_no_nan`, reductions (`sum`, `prod`, `mean`, `var`, `std`, `max`, `min`, `any`, `all`, `argmax`, `argmin`, `cumsum`, `cumprod`), rounding & predicates (`floor`, `ceil`, `trunc`, `round`, `isnan`, `isinf`, `isposinf`, `isneginf`, `isfinite`, `isreal`, `signbit`), tensor manipulation (`reshape`, `transpose`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `split`, `array_split`, symbolic `tile` & `repeat`, `pad`, `flip`, `roll`, `meshgrid`, `take`, `take_along_axis`, `broadcast_to`, `tril`, `triu`, `eye`, `identity`, `empty`, `empty_like`, `diag`, `diagonal`, `trace`), contractions (`matmul`, `dot`, `tensordot`, `einsum` with IEEE FP32 accumulation on FP16), plus Keras secondary-op fallbacks (`cov`, `corrcoef`, `allclose`, `hypot`, `cbrt`, `angle`, `copysign`, `nan*`, etc.).
+- **`keras_onnxruntime/src/ops/nn.py`**: 1D/2D/3D `conv`, `depthwise_conv`, `separable_conv`, `conv_transpose`, `max_pool`, `average_pool`, fused & general `layer_normalization`, `rms_normalization`, `batch_normalization`, `moments`, `one_hot`, `dot_product_attention` (MHA, GQA, MQA, causal, masked), cross-entropy losses (`categorical_crossentropy`, `sparse_categorical_crossentropy`, `binary_crossentropy`), `softmax`, `log_softmax`, `gelu`, `silu`/`swish`, `relu`, `relu6`, `elu`, `selu`, `celu`, `leaky_relu`, `softplus`, `softsign`, `soft_shrink`, `sparse_plus`, `sparse_sigmoid`, `glu`, `tanh_shrink`, `hard_tanh`, `hard_shrink`, `threshold`, `mish`, `log_sigmoid`, `hard_sigmoid`, `hard_silu`/`hard_swish`, and `squareplus`.
+- **`keras_onnxruntime/src/ops/{math,linalg,image,core}.py`, `rnn.py`, `random.py` & `trainer.py`**: Spectral ops (`fft`, `fft2`, `ifft2`, `rfft`, `irfft`, `stft`, `istft`), special & segment ops (`erf`, `erfinv`, `lgamma`, `rsqrt`, `logsumexp`, `top_k`, `in_top_k`, `extract_sequences`, `segment_sum`, `segment_max`), linear algebra (`qr`, `svd`, `cholesky`, `inv`, `solve`, `solve_triangular`, `lu_factor`, `norm`, `matrix_power`, `pinv`, `slogdet`), full `ops.image` (`resize` with bilinear/nearest/bicubic/lanczos3/lanczos5/area & antialiasing, `affine_transform`, `perspective_transform`, `map_coordinates`, `gaussian_blur`, `elastic_transform`, `crop_images`, `pad_images`, `rgb_to_grayscale`, `rgb_to_hsv`, `hsv_to_rgb`), recurrent loops (`rnn`), symbolic & eager `random.*` (`seed_dtype`), `slice`, `slice_update`, `scatter`, `scatter_update`, `while_loop`, `fori_loop`, `cond`, `switch`, and `Trainer`.
 
 ## Running Tests
 
@@ -206,11 +193,11 @@ KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_BACKEND=onnxruntime pytest tests/
 
 # 2. Full Keras Core test suite (run from a keras checkout)
 KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_HOME=../keras-onnxruntime/.github/workflows/config \
-  pytest keras -n auto --dist loadscope \
+  pytest keras -n auto --dist loadfile \
   --ignore keras/src/applications --ignore keras/src/wrappers
 
 # 3. Full KerasHub test suite (run from a keras-hub checkout)
 KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_BACKEND=onnxruntime \
-  pytest keras_hub -n auto --dist loadscope \
+  pytest keras_hub -n auto --dist loadfile \
   -p keras_onnxruntime.pytest_kerashub_plugin
 ```

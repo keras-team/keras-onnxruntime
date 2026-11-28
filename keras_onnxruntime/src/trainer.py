@@ -25,6 +25,7 @@ from .ops.core import convert_to_tensor
 from .ops.core import is_tensor
 from .variable import assignment_count
 
+
 class _LeafSpec:
     __slots__ = ("key",)
 

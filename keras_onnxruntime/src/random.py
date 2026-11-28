@@ -4,7 +4,6 @@ import numpy as np
 from keras.src.backend.common import is_float_dtype
 from keras.src.backend.common import standardize_dtype
 from keras.src.backend.config import floatx
-# Re-exported here: Keras looks `SeedGenerator` and `make_default_seed` up on `backend.random`.
 from keras.src.random.seed_generator import SeedGenerator  # noqa: F401
 from keras.src.random.seed_generator import draw_seed
 from keras.src.random.seed_generator import make_default_seed  # noqa: F401
