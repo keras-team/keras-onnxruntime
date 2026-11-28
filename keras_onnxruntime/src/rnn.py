@@ -1,8 +1,11 @@
+import sys
+
 from keras.src import tree
 
 from .compiler import is_symbolic
 from .ops import core
 from .ops import numpy as numpy_ops
+from .tensor import wrap_module_eager_outputs
 
 
 def _swap_batch_timestep(x):
@@ -191,3 +194,6 @@ def bidirectional_gru(*args, **kwargs):
 
 def cudnn_ok(*args, **kwargs):
     return False
+
+
+wrap_module_eager_outputs(sys.modules[__name__], exclude=("cudnn_ok",))

@@ -15,6 +15,7 @@ from keras.src.backend.common.stateless_scope import StatelessScope
 from keras.src.backend.common.symbolic_scope import SymbolicScope
 
 from ..compiler import tensor as tracing
+from ..tensor import ONNXTensor
 
 
 def _is_keras_tensor(x):
@@ -57,11 +58,31 @@ def convert_to_tensor(x, dtype=None, sparse=None, ragged=None):
         target_dt = cap_to_32bit(x.dtype) if dtype is None else dtype
         if tracing.is_symbolic(val):
             return val if val.dtype == target_dt else tracing.as_input(val, target_dt)
+        if isinstance(val, ONNXTensor):
+            return (
+                val
+                if standardize_dtype(val.dtype) == target_dt
+                else val.astype(target_dt)
+            )
         np_dt = tracing.to_numpy_dtype(target_dt)
-        return val if val.dtype == np_dt else val.astype(np_dt)
+        arr = (
+            val
+            if isinstance(val, np.ndarray) and val.dtype == np_dt
+            else np.asarray(val, dtype=np_dt)
+        )
+        return ONNXTensor(arr, copy=arr.flags.writeable)
+
+    if isinstance(x, ONNXTensor):
+        target_dt = cap_to_32bit(x.dtype) if dtype is None else dtype
+        if standardize_dtype(x.dtype) == target_dt:
+            return x
+        return x.astype(target_dt)
 
     if not is_tensor(x) and dtype == "bfloat16":
-        return np.asarray(x).astype(tracing.to_numpy_dtype("bfloat16"))
+        return ONNXTensor(
+            np.asarray(x).astype(tracing.to_numpy_dtype("bfloat16")),
+            copy=False,
+        )
 
     if dtype is None:
         if hasattr(x, "dtype"):
@@ -77,20 +98,26 @@ def convert_to_tensor(x, dtype=None, sparse=None, ragged=None):
             )
     np_dt = tracing.to_numpy_dtype(dtype)
     if isinstance(x, np.ndarray) and x.dtype == np_dt:
-        return x
-    return np.array(x, dtype=np_dt)
+        return ONNXTensor(x, copy=x.flags.writeable)
+    return ONNXTensor(np.array(x, dtype=np_dt), copy=False)
 
 
 def convert_to_numpy(x):
     if _is_keras_tensor(x):
         raise ValueError("Cannot convert a symbolic KerasTensor to a numpy array.")
-    return np.asarray(x)
+    if isinstance(x, ONNXTensor):
+        return x.numpy()
+    arr = np.asarray(x)
+    # 0-D arrays already have c_contiguous=True; calling np.ascontiguousarray
+    # unconditionally wraps scalars to shape (1,) via ndmin=1.
+    return arr if arr.flags.c_contiguous else np.ascontiguousarray(arr)
 
 
 def is_tensor(x):
-    if _is_keras_tensor(x) or tracing.is_symbolic(x):
-        return True
-    return isinstance(x, (np.ndarray, np.generic))
+    return (
+        isinstance(x, (ONNXTensor, tracing.ONNXKerasTensor))
+        or _is_keras_tensor(x)
+    )
 
 def shape(x):
     if tracing.is_symbolic(x) and None in x.shape:
@@ -110,7 +137,11 @@ def cast(x, dtype):
     return convert_to_tensor(x, dtype=dtype)
 
 def slice(inputs, start_indices, shape):
-    shape_items = shape.tolist() if isinstance(shape, np.ndarray) else list(shape)
+    shape_items = (
+        shape.tolist()
+        if isinstance(shape, (ONNXTensor, np.ndarray))
+        else list(shape)
+    )
     if not tracing.any_symbolic(inputs, start_indices, shape_items):
         starts = [int(start) for start in start_indices]
         ends = [
@@ -150,7 +181,7 @@ def slice(inputs, start_indices, shape):
     else:
         start_items = (
             start_indices.tolist()
-            if isinstance(start_indices, np.ndarray)
+            if isinstance(start_indices, (ONNXTensor, np.ndarray))
             else list(start_indices)
         )
         if len(start_items) != ndim:
@@ -192,7 +223,7 @@ def slice_update(inputs, start_indices, updates):
             )
         starts = (
             start_indices.tolist()
-            if isinstance(start_indices, np.ndarray)
+            if isinstance(start_indices, (ONNXTensor, np.ndarray))
             else list(start_indices)
         )
         if len(starts) != out.ndim:
@@ -243,7 +274,7 @@ def slice_update(inputs, start_indices, updates):
     else:
         start_items = (
             start_indices.tolist()
-            if isinstance(start_indices, np.ndarray)
+            if isinstance(start_indices, (ONNXTensor, np.ndarray))
             else list(start_indices)
         )
         if len(start_items) != ndim:
@@ -659,7 +690,9 @@ def compute_output_spec(fn, *args, **kwargs):
             return x
 
         def to_keras_tensor(x):
-            if tracing.is_symbolic(x) or isinstance(x, (np.ndarray, np.generic)):
+            if tracing.is_symbolic(x) or isinstance(
+                x, (ONNXTensor, np.ndarray, np.generic)
+            ):
                 return KerasTensor(x.shape, cap_to_32bit(x.dtype))
             return x
 
@@ -774,9 +807,10 @@ def scatter(indices, values, shape):
                 ),
                 work_dt,
             )
-        out = tracing.emit(
-            "ScatterND",
-            [zeros_sym, tracing.as_input(idx_nd, "int64"), upd_in],
+        out = tracing.emit_scatter_nd(
+            zeros_sym,
+            tracing.as_input(idx_nd, "int64"),
+            upd_in,
             tracing.ONNXKerasTensor(zeros_sym.shape, work_dt),
             reduction="add",
         )
@@ -818,9 +852,10 @@ def scatter_update(inputs, indices, updates, reduction=None):
         data_in = in_w if tracing.is_symbolic(in_w) else tracing.as_input(in_w, work_dt)
         idx_in = tracing.as_input(indices, "int64")
         upd_in = tracing.as_input(updates, work_dt)
-        out = tracing.emit(
-            "ScatterND",
-            [data_in, idx_in, upd_in],
+        out = tracing.emit_scatter_nd(
+            data_in,
+            idx_in,
+            upd_in,
             tracing.ONNXKerasTensor(data_in.shape, work_dt),
             reduction=red_map[reduction],
         )
@@ -829,7 +864,7 @@ def scatter_update(inputs, indices, updates, reduction=None):
         return out
     out = np.array(convert_to_tensor(inputs), copy=True)
     idx = tuple(np.moveaxis(np.asarray(indices), -1, 0))
-    upd = convert_to_tensor(updates, dtype=out.dtype)
+    upd = np.asarray(convert_to_tensor(updates, dtype=out.dtype))
     if reduction is None:
         out[idx] = upd
     elif out.dtype == np.bool_:
@@ -878,7 +913,7 @@ def switch(index, branches, *operands):
 
 
 def stop_gradient(variable):
-    if isinstance(variable, (np.ndarray, np.generic)):
+    if isinstance(variable, (ONNXTensor, np.ndarray, np.generic)):
         return convert_to_tensor(variable)
     return variable
 
@@ -887,3 +922,384 @@ def device_scope(device_name):
     from ..compiler.providers import device_scope as _provider_device_scope
 
     return _provider_device_scope(device_name)
+
+
+def scan(f, init, xs=None, length=None, reverse=False, unroll=1):
+    from keras.src.backend.common.backend_utils import empty_scan_ys_spec
+
+    from . import numpy as numpy_ops
+
+    if not callable(f):
+        raise TypeError(f"`f` should be a callable. Received: f={f}")
+    if not isinstance(unroll, bool):
+        if not isinstance(unroll, int) or unroll < 1:
+            raise ValueError(
+                "`unroll` must be an positive integer or boolean. "
+                f"Received: unroll={unroll}"
+            )
+    if xs is None and length is None:
+        raise ValueError("Got no `xs` to scan over and `length` not provided.")
+
+    input_is_sequence = tree.is_nested(xs)
+    output_is_sequence = tree.is_nested(init)
+
+    def _pack_in(vals):
+        return tree.pack_sequence_as(xs, vals) if input_is_sequence else vals[0]
+
+    def _pack_carry(vals):
+        return (
+            tree.pack_sequence_as(init, vals)
+            if output_is_sequence
+            else (vals[0] if vals else ())
+        )
+
+    xs_flat = (
+        []
+        if xs is None
+        else [
+            elem if tracing.is_symbolic(elem) else convert_to_tensor(elem)
+            for elem in tree.flatten(xs)
+        ]
+    )
+    init_flat = [
+        elem if tracing.is_symbolic(elem) else convert_to_tensor(elem)
+        for elem in tree.flatten(init)
+    ]
+    init_packed = _pack_carry(init_flat) if init_flat or output_is_sequence else init
+
+    if (
+        tracing.in_tracing_scope()
+        or _has_symbolic_leaf(init_flat, xs_flat, length)
+        or _callable_captures_symbolic(f)
+    ):
+        n_steps = (
+            shape(xs_flat[0])[0]
+            if length is None
+            else (length if tracing.is_symbolic(length) else int(length))
+        )
+        if not tracing.is_symbolic(n_steps) and int(n_steps) == 0:
+            sample_x = (
+                _pack_in([x[0] if x.shape[0] != 0 else numpy_ops.zeros(x.shape[1:], dtype=x.dtype) for x in xs_flat])
+                if xs_flat
+                else None
+            )
+            _, y_spec = compute_output_spec(f, init_packed, sample_x)
+            stacked_empty = tree.map_structure(
+                lambda s: numpy_ops.zeros((0, *s.shape), dtype=s.dtype), y_spec
+            )
+            return init_packed, stacked_empty
+
+        # Probe one step with placeholders to discover `y` structure, shapes, and dtypes.
+        carry_kt = tree.map_structure(
+            lambda t: KerasTensor(t.shape, dtype=t.dtype), init_packed
+        )
+        elem_kt = (
+            _pack_in([KerasTensor(x.shape[1:], dtype=x.dtype) for x in xs_flat])
+            if xs_flat
+            else None
+        )
+        _, y_spec_tree = compute_output_spec(f, carry_kt, elem_kt)
+        if y_spec_tree is None:
+            y_specs_flat = []
+        else:
+            y_specs_flat = tree.flatten(y_spec_tree)
+
+        n_i32 = cast(n_steps, "int32") if tracing.is_symbolic(n_steps) else int(n_steps)
+        y_bufs = [
+            numpy_ops.zeros(
+                (n_i32, *[d if d is not None else 0 for d in s.shape]),
+                dtype=s.dtype,
+            )
+            if builtins.all(d is not None for d in s.shape)
+            else None
+            for s in y_specs_flat
+        ]
+        # If any `y` has dynamic inner dims, materialize runtime shape from a concrete step 0 probe.
+        if any(b is None for b in y_bufs):
+            x0 = (
+                _pack_in([x[0] for x in xs_flat])
+                if xs_flat
+                else None
+            )
+            with StatelessScope(), tracing.tracing_scope():
+                _, y0_sample = f(init_packed, x0)
+            y0_flat = tree.flatten(y0_sample)
+            y_bufs = [
+                numpy_ops.zeros((n_i32, *shape(y0_i)), dtype=standardize_dtype(y0_i.dtype))
+                for y0_i in y0_flat
+            ]
+
+        def _loop_step(step_i, state):
+            cur_carry, cur_bufs = state
+            read_i = (
+                numpy_ops.subtract(numpy_ops.subtract(n_i32, 1), step_i)
+                if reverse
+                else step_i
+            )
+            x_i = (
+                _pack_in([numpy_ops.take(x, read_i, axis=0) for x in xs_flat])
+                if xs_flat
+                else None
+            )
+            next_carry, y_step = f(cur_carry, x_i)
+            if y_spec_tree is None or y_step is None:
+                return next_carry, cur_bufs
+            y_flat = tree.flatten(y_step)
+            new_bufs = []
+            for buf, y_val in zip(cur_bufs, y_flat):
+                y_cast = cast(y_val, buf.dtype)
+                starts = [read_i] + [0] * len(y_cast.shape)
+                new_bufs.append(
+                    slice_update(buf, starts, numpy_ops.expand_dims(y_cast, 0))
+                )
+            return next_carry, tuple(new_bufs)
+
+        final_carry, final_bufs = fori_loop(
+            0, n_i32, _loop_step, (init_packed, tuple(y_bufs))
+        )
+        if y_spec_tree is None:
+            return final_carry, None
+        for buf, spec in zip(final_bufs, y_specs_flat):
+            if tracing.is_symbolic(buf):
+                lead = None if tracing.is_symbolic(n_steps) else int(n_steps)
+                buf.shape = (lead, *spec.shape)
+        packed_ys = tree.pack_sequence_as(y_spec_tree, list(final_bufs))
+        return final_carry, packed_ys
+
+    n = int(length) if length is not None else int(xs_flat[0].shape[0])
+    dummy_y = [np.zeros_like(t) for t in init_flat]
+    if n == 0:
+        packed_xs = _pack_in(xs_flat) if xs_flat else None
+        ys_spec = empty_scan_ys_spec(
+            compute_output_spec, f, init_packed, packed_xs
+        )
+        if ys_spec is None:
+            ys_spec = dummy_y
+        stacked_y = tree.map_structure(
+            lambda y: numpy_ops.zeros((0, *y.shape), dtype=y.dtype), ys_spec
+        )
+        return init_packed, stacked_y
+
+    carry = init_packed
+    ys = []
+    indices = reversed(range(n)) if reverse else range(n)
+    for i in indices:
+        packed_xs = _pack_in([x[i] for x in xs_flat]) if xs_flat else None
+        carry, y = f(carry, packed_xs)
+        ys.append(y if y is not None else dummy_y)
+    ordered_ys = list(reversed(ys)) if reverse else ys
+    if ordered_ys[0] is None or (y is None and not dummy_y):
+        return carry, None
+    stacked_y = tree.map_structure(lambda *items: np.stack(items), *ordered_ys)
+    return carry, stacked_y
+
+
+def map(f, xs):
+    def _body(_, x):
+        return (), f(x)
+
+    _, ys = scan(_body, (), xs)
+    return ys
+
+
+def vectorized_map(function, elements):
+    from . import numpy as numpy_ops
+
+    if (
+        tracing.in_tracing_scope()
+        or _has_symbolic_leaf(elements)
+        or _callable_captures_symbolic(function)
+    ):
+        elems_flat = tree.flatten(elements)
+        if not elems_flat:
+            raise ValueError("`elements` cannot be empty.")
+        b0 = elems_flat[0].shape[0]
+        for idx, el in enumerate(elems_flat[1:], start=1):
+            if b0 is not None and el.shape[0] is not None and el.shape[0] != b0:
+                raise ValueError(
+                    "All elements passed to `vectorized_map` must have the "
+                    f"same batch size (dimension 0). Element 0 has {b0}, "
+                    f"element {idx} has {el.shape[0]}."
+                )
+        return map(function, elements)
+
+    if not tree.is_nested(elements):
+        arr = convert_to_tensor(elements)
+        outs = [function(arr[i]) for i in range(arr.shape[0])]
+        return tree.map_structure(lambda *items: numpy_ops.stack(items), *outs)
+
+    elems_flat = [convert_to_tensor(e) for e in tree.flatten(elements)]
+    if not elems_flat:
+        raise ValueError("`elements` cannot be empty.")
+    batch_size = elems_flat[0].shape[0]
+    for i, el in enumerate(elems_flat):
+        if el.shape[0] != batch_size:
+            raise ValueError(
+                "All elements passed to `vectorized_map` must have the "
+                f"same batch size (dimension 0). Element at index 0 has "
+                f"batch size {batch_size}, but element at index {i} has "
+                f"batch size {el.shape[0]}."
+            )
+    outs = [
+        function(tree.pack_sequence_as(elements, [el[r] for el in elems_flat]))
+        for r in range(batch_size)
+    ]
+    return tree.map_structure(lambda *items: numpy_ops.stack(items), *outs)
+
+
+def associative_scan(f, elems, reverse=False, axis=0):
+    from keras.src.backend.common.backend_utils import canonicalize_axis
+
+    from . import numpy as numpy_ops
+
+    if not callable(f):
+        raise TypeError(f"`f` should be a callable. Received: f={f}")
+    elems_flat = [
+        e if tracing.is_symbolic(e) else convert_to_tensor(e)
+        for e in tree.flatten(elems)
+    ]
+    if not elems_flat:
+        return elems
+    el_axes = [canonicalize_axis(int(axis), len(el.shape)) for el in elems_flat]
+    ax = el_axes[0]
+    static_n = elems_flat[0].shape[ax]
+    for el, ax_i in zip(elems_flat[1:], el_axes[1:]):
+        el_n = el.shape[ax_i]
+        if static_n is not None and el_n is not None and el_n != static_n:
+            raise ValueError(
+                "Array inputs to associative_scan must have the same "
+                f"first dimension. (saw: {[e.shape for e in elems_flat]})"
+            )
+
+    if reverse:
+        elems_flat = [
+            numpy_ops.flip(e, axis=ax_i) for e, ax_i in zip(elems_flat, el_axes)
+        ]
+
+    def _combine(a_flat, b_flat):
+        c = f(
+            tree.pack_sequence_as(elems, a_flat),
+            tree.pack_sequence_as(elems, b_flat),
+        )
+        return [
+            t if tracing.is_symbolic(t) else convert_to_tensor(t)
+            for t in tree.flatten(c)
+        ]
+
+    if static_n is None:
+        # Dynamic-length fallback via sequential scan along `axis`.
+        moved = [
+            numpy_ops.moveaxis(e, ax_i, 0) for e, ax_i in zip(elems_flat, el_axes)
+        ]
+        n_dyn = cast(shape(moved[0])[0], "int32")
+
+        def _dyn_scan():
+            init_acc = [m[0] for m in moved]
+            bufs = [numpy_ops.zeros_like(m) for m in moved]
+            bufs = [
+                slice_update(
+                    b, [0] + [0] * (len(b.shape) - 1), numpy_ops.expand_dims(a0, 0)
+                )
+                for b, a0 in zip(bufs, init_acc)
+            ]
+
+            def _step(i, st):
+                acc_cur, buf_cur = st
+                cur_x = [numpy_ops.take(m, i, axis=0) for m in moved]
+                nxt_acc = _combine(
+                    [
+                        numpy_ops.expand_dims(a, ax_i)
+                        for a, ax_i in zip(acc_cur, el_axes)
+                    ],
+                    [
+                        numpy_ops.expand_dims(x, ax_i)
+                        for x, ax_i in zip(cur_x, el_axes)
+                    ],
+                )
+                nxt_squeezed = [
+                    numpy_ops.squeeze(na, axis=ax_i)
+                    for na, ax_i in zip(nxt_acc, el_axes)
+                ]
+                nxt_bufs = [
+                    slice_update(
+                        b,
+                        [i] + [0] * (len(b.shape) - 1),
+                        numpy_ops.expand_dims(ns, 0),
+                    )
+                    for b, ns in zip(buf_cur, nxt_squeezed)
+                ]
+                return tuple(nxt_squeezed), tuple(nxt_bufs)
+
+            _, res_bufs = fori_loop(
+                1, n_dyn, _step, (tuple(init_acc), tuple(bufs))
+            )
+            return list(res_bufs)
+
+        scanned_0 = cond(
+            numpy_ops.less_equal(n_dyn, 1),
+            lambda: moved,
+            _dyn_scan,
+        )
+        scanned = [
+            numpy_ops.moveaxis(s, 0, ax_i)
+            for s, ax_i in zip(scanned_0, el_axes)
+        ]
+        if reverse:
+            scanned = [
+                numpy_ops.flip(s, axis=ax_i)
+                for s, ax_i in zip(scanned, el_axes)
+            ]
+        for s, orig in zip(scanned, elems_flat):
+            if tracing.is_symbolic(s):
+                s.shape = orig.shape
+        return tree.pack_sequence_as(elems, scanned)
+
+    def _slice_ax(arr, start, stop, step=1):
+        sl = [builtins.slice(None)] * len(arr.shape)
+        sl[ax] = builtins.slice(start, stop, step)
+        return arr[tuple(sl)]
+
+    def _interleave(a, b):
+        na, nb = a.shape[ax], b.shape[ax]
+        sh_pre = list(shape(a)[:ax])
+        sh_post = list(shape(a)[ax + 1 :])
+        if na == nb:
+            stacked = numpy_ops.stack([a, b], axis=ax + 1)
+            return numpy_ops.reshape(stacked, (*sh_pre, na + nb, *sh_post))
+        # `na == nb + 1`
+        a_head = _slice_ax(a, 0, nb)
+        a_last = _slice_ax(a, nb, na)
+        stacked = numpy_ops.stack([a_head, b], axis=ax + 1)
+        paired = numpy_ops.reshape(stacked, (*sh_pre, 2 * nb, *sh_post))
+        return numpy_ops.concatenate([paired, a_last], axis=ax)
+
+    def _rec_scan(cur_elems):
+        n_cur = cur_elems[0].shape[ax]
+        if n_cur < 2:
+            return cur_elems
+        left = [_slice_ax(e, 0, n_cur - (n_cur % 2), 2) for e in cur_elems]
+        right = [_slice_ax(e, 1, None, 2) for e in cur_elems]
+        odd = _rec_scan(_combine(left, right))
+        if n_cur % 2 == 0:
+            even_tail = _combine(
+                [_slice_ax(o, 0, n_cur // 2 - 1) for o in odd],
+                [_slice_ax(e, 2, None, 2) for e in cur_elems],
+            ) if n_cur > 2 else None
+        else:
+            even_tail = _combine(
+                odd, [_slice_ax(e, 2, None, 2) for e in cur_elems]
+            )
+        even = [
+            _slice_ax(e, 0, 1)
+            if even_tail is None
+            else numpy_ops.concatenate([_slice_ax(e, 0, 1), et], axis=ax)
+            for e, et in zip(
+                cur_elems, even_tail or [None] * len(cur_elems)
+            )
+        ]
+        return [_interleave(ev, od) for ev, od in zip(even, odd)]
+
+    res = _rec_scan(elems_flat)
+    if reverse:
+        res = [numpy_ops.flip(r, axis=ax) for r in res]
+    return tree.pack_sequence_as(elems, res)

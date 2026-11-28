@@ -9,10 +9,15 @@ behind the full graph of the ops it ran, whatever kind of model it is.
 import contextlib
 import importlib
 
-import ml_dtypes
 import numpy as np
+from keras.src.backend.common import KerasVariable
 from keras.src.backend.common import standardize_dtype
+from keras.src.backend.common.stateless_scope import get_stateless_scope
+from keras.src.backend.common.stateless_scope import in_stateless_scope
 from onnx import helper
+
+from ..tensor import _TensorOpsMixin
+from ..tensor import to_numpy_dtype
 
 _NEXT_NODE_UID = 0
 _TRACING_DEPTH = 0
@@ -113,7 +118,7 @@ class Node:
         self.outputs = []
 
 
-class ONNXKerasTensor:
+class ONNXKerasTensor(_TensorOpsMixin):
     """A tensor that is not computed yet.
 
     It is either a graph input (`node is None`) or output `index` of `node`.
@@ -147,107 +152,11 @@ class ONNXKerasTensor:
             "A symbolic ONNXKerasTensor cannot be used as a Python bool."
         )
 
-    # The default `==` compares identity and returns a Python bool, which a
-    # model would then trace as a constant. Comparison ops do not exist yet,
-    # so fail instead. `!=` is covered too: Python derives it from `==`.
-    # `None` is exempt: Keras checks `None in shape`.
-    def __eq__(self, other):
-        if other is None:
-            return False
-        if not (
-            isinstance(other, (bool, int, float, list, tuple))
-            or hasattr(other, "dtype")
-        ):
-            return NotImplemented
-        return self._numpy_ops().equal(self, other)
-
-    def __ne__(self, other):
-        if other is None:
-            return True
-        if not (
-            isinstance(other, (bool, int, float, list, tuple))
-            or hasattr(other, "dtype")
-        ):
-            return NotImplemented
-        return self._numpy_ops().not_equal(self, other)
-
     __hash__ = object.__hash__
 
     # Without this, `ndarray + tensor` would be broadcast by NumPy element by
     # element instead of reaching `__radd__`.
     __array_ufunc__ = None
-
-    # The op modules import this one, so they are imported lazily here.
-    def _numpy_ops(self):
-        from keras_onnxruntime.src.ops import numpy as numpy_ops
-
-        return numpy_ops
-
-    def __add__(self, other):
-        return self._numpy_ops().add(self, other)
-
-    def __radd__(self, other):
-        return self._numpy_ops().add(other, self)
-
-    def __sub__(self, other):
-        return self._numpy_ops().subtract(self, other)
-
-    def __rsub__(self, other):
-        return self._numpy_ops().subtract(other, self)
-
-    def __mul__(self, other):
-        return self._numpy_ops().multiply(self, other)
-
-    def __rmul__(self, other):
-        return self._numpy_ops().multiply(other, self)
-
-    def __truediv__(self, other):
-        return self._numpy_ops().divide(self, other)
-
-    def __rtruediv__(self, other):
-        return self._numpy_ops().divide(other, self)
-
-    def __floordiv__(self, other):
-        return self._numpy_ops().floor_divide(self, other)
-
-    def __rfloordiv__(self, other):
-        return self._numpy_ops().floor_divide(other, self)
-
-    def __mod__(self, other):
-        return self._numpy_ops().mod(self, other)
-
-    def __rmod__(self, other):
-        return self._numpy_ops().mod(other, self)
-
-    def __pow__(self, other):
-        return self._numpy_ops().power(self, other)
-
-    def __rpow__(self, other):
-        return self._numpy_ops().power(other, self)
-
-    def __matmul__(self, other):
-        return self._numpy_ops().matmul(self, other)
-
-    def __rmatmul__(self, other):
-        return self._numpy_ops().matmul(other, self)
-
-    def __neg__(self):
-        return self._numpy_ops().negative(self)
-
-    def __abs__(self):
-        return self._numpy_ops().abs(self)
-
-    def __lt__(self, other):
-        return self._numpy_ops().less(self, other)
-
-    def __le__(self, other):
-        return self._numpy_ops().less_equal(self, other)
-
-    def __gt__(self, other):
-        return self._numpy_ops().greater(self, other)
-
-    def __ge__(self, other):
-        return self._numpy_ops().greater_equal(self, other)
 
     def __and__(self, other):
         return self._numpy_ops().logical_and(self, other)
@@ -333,7 +242,16 @@ def _getitem_symbolic(x, key):
 
     if not is_symbolic(key) and hasattr(key, "numpy"):
         key = np.asarray(key)
-    raw_items = list(key) if isinstance(key, tuple) else [key]
+    if isinstance(key, tuple) or (
+        isinstance(key, list)
+        and builtins.any(
+            isinstance(item, (slice, type(Ellipsis), type(None)))
+            for item in key
+        )
+    ):
+        raw_items = list(key)
+    else:
+        raw_items = [key]
     if not raw_items:
         return x
 
@@ -862,7 +780,12 @@ def placeholder(shape, dtype):
 
 
 def is_symbolic(x):
-    return isinstance(x, ONNXKerasTensor)
+    if isinstance(x, ONNXKerasTensor):
+        return True
+    if isinstance(x, KerasVariable) and in_stateless_scope():
+        val = get_stateless_scope().get_current_value(x)
+        return isinstance(val, ONNXKerasTensor)
+    return False
 
 
 def any_symbolic(*xs):
@@ -874,13 +797,6 @@ def any_symbolic(*xs):
         elif is_symbolic(x):
             return True
     return False
-
-
-def to_numpy_dtype(dtype):
-    dt = standardize_dtype(dtype)
-    if dt == "bfloat16":
-        return ml_dtypes.bfloat16
-    return np.dtype(dt)
 
 
 def to_onnx_dtype(dtype):
@@ -903,6 +819,8 @@ def as_input(x, dtype):
     ONNX ops do not promote types, so a symbolic tensor of another dtype gets
     a `Cast` node and anything else is converted to a constant of `dtype`.
     """
+    if isinstance(x, KerasVariable):
+        x = x.value
     dtype = standardize_dtype(dtype)
     if is_symbolic(x):
         if x.dtype == dtype:
@@ -1019,7 +937,7 @@ _SUPPORTED_DTYPES = {
     "BitwiseOr": _ALL_INTS,
     "BitwiseXor": _ALL_INTS,
     "BitwiseNot": _ALL_INTS,
-    "BitShift": {"uint8", "uint16", "uint32", "uint64"},
+    "BitShift": {"uint8", "uint32", "uint64"},
     "Range": {"int16", "int32", "int64", "float32", "float64"},
     "Trilu": _FLOATS | {"bool", "int32", "int64"},
     "ReduceSum": _REDUCIBLE,
@@ -1039,6 +957,7 @@ _SUPPORTED_DTYPES = {
     "Multinomial": {"float16", "float32"},
     "RandomUniformLike": _FLOATS,
     "RandomNormalLike": _FLOATS,
+    "Unique": {"int8", "int64", "float16", "float32", "float64"},
 }
 
 
@@ -1064,6 +983,7 @@ def emit_multi(op_type, inputs, specs, outer_deps=(), **attrs):
 
     Each spec is anything with a `shape` and a `dtype`.
     """
+    inputs = [v.value if isinstance(v, KerasVariable) else v for v in inputs]
     supported = _SUPPORTED_DTYPES.get(op_type)
     if supported is not None and inputs:
         if op_type == "Where":
@@ -1192,6 +1112,199 @@ def emit_slice(x, starts, ends, axes, spec, steps=None):
 def emit_shape(x):
     """Records the run-time shape of `x` as an int64 vector."""
     return emit("Shape", [x], ONNXKerasTensor((x.ndim,), "int64"))
+
+
+def _uses_cuda_ep():
+    from . import providers
+
+    try:
+        resolved = providers.resolve_providers()
+    except ImportError:
+        return False
+    return any(
+        providers._provider_name(e) == "CUDAExecutionProvider"
+        for e in resolved
+    )
+
+
+def _emit_scatter_elements_nd(data, indices, updates, spec, reduction):
+    """Lowers `ScatterND` to `ScatterElements(axis=0)` for CUDA EP dtypes.
+
+    ONNX Runtime's CUDA `ScatterElements` supports integer (`int8`..`uint64`)
+    and `float64` atomic reductions natively, avoiding `float32` precision
+    loss and `INT_MAX` overflow.
+    """
+    dt = standardize_dtype(spec.dtype)
+    data = as_input(data, dt)
+    updates = as_input(updates, dt)
+    indices = as_input(indices, "int64")
+
+    data_sh = emit_shape(data)
+    idx_sh = emit_shape(indices)
+    r_ndim = len(data.shape)
+    k_dims = int(indices.shape[-1])
+    zero_i64 = constant(0, "int64")
+    one_i64 = constant([1], "int64")
+
+    if len(indices.shape) <= 1:
+        p_1 = one_i64
+    else:
+        lead_len = len(indices.shape) - 1
+        lead_sh = emit_slice(
+            idx_sh,
+            [0],
+            [lead_len],
+            [0],
+            ONNXKerasTensor((lead_len,), "int64"),
+        )
+        p_1 = emit(
+            "ReduceProd",
+            [lead_sh, constant([0], "int64")],
+            ONNXKerasTensor((1,), "int64"),
+            keepdims=1,
+        )
+
+    pk_sh = emit(
+        "Concat",
+        [p_1, constant([k_dims], "int64")],
+        ONNXKerasTensor((2,), "int64"),
+        axis=0,
+    )
+    idx_rows = emit("Reshape", [indices, pk_sh], ONNXKerasTensor((None, k_dims), "int64"))
+
+    flat_row = None
+    for j in range(k_dims):
+        dim_j = emit(
+            "Gather",
+            [data_sh, constant(j, "int64")],
+            ONNXKerasTensor((), "int64"),
+            axis=0,
+        )
+        col_j = emit(
+            "Gather",
+            [idx_rows, constant(j, "int64")],
+            ONNXKerasTensor((None,), "int64"),
+            axis=1,
+        )
+        is_neg = emit("Less", [col_j, zero_i64], ONNXKerasTensor((None,), "bool"))
+        norm_col = emit(
+            "Where",
+            [is_neg, emit("Add", [col_j, dim_j], ONNXKerasTensor((None,), "int64")), col_j],
+            ONNXKerasTensor((None,), "int64"),
+        )
+        flat_row = (
+            norm_col
+            if flat_row is None
+            else emit(
+                "Add",
+                [
+                    emit("Mul", [flat_row, dim_j], ONNXKerasTensor((None,), "int64")),
+                    norm_col,
+                ],
+                ONNXKerasTensor((None,), "int64"),
+            )
+        )
+
+    if k_dims == r_ndim:
+        if r_ndim == 1:
+            data_flat, idx_flat, upd_flat = data, flat_row, updates
+            if len(updates.shape) != 1:
+                upd_flat = emit(
+                    "Reshape",
+                    [updates, constant([-1], "int64")],
+                    ONNXKerasTensor((None,), dt),
+                )
+            sc = emit(
+                "ScatterElements",
+                [data_flat, idx_flat, upd_flat],
+                ONNXKerasTensor(data.shape, dt),
+                axis=0,
+                reduction=reduction,
+            )
+            return sc
+        neg1 = constant([-1], "int64")
+        data_flat = emit("Reshape", [data, neg1], ONNXKerasTensor((None,), dt))
+        upd_flat = emit("Reshape", [updates, neg1], ONNXKerasTensor((None,), dt))
+        sc_flat = emit(
+            "ScatterElements",
+            [data_flat, flat_row, upd_flat],
+            ONNXKerasTensor((None,), dt),
+            axis=0,
+            reduction=reduction,
+        )
+        return emit("Reshape", [sc_flat, data_sh], spec)
+
+    k_slice = emit_slice(
+        data_sh, [0], [k_dims], [0], ONNXKerasTensor((k_dims,), "int64")
+    )
+    tail_slice = emit_slice(
+        data_sh, [k_dims], [r_ndim], [0], ONNXKerasTensor((r_ndim - k_dims,), "int64")
+    )
+    ax0 = constant([0], "int64")
+    d_outer_1 = emit(
+        "ReduceProd", [k_slice, ax0], ONNXKerasTensor((1,), "int64"), keepdims=1
+    )
+    tail_1 = emit(
+        "ReduceProd", [tail_slice, ax0], ONNXKerasTensor((1,), "int64"), keepdims=1
+    )
+    d2_sh = emit("Concat", [d_outer_1, tail_1], ONNXKerasTensor((2,), "int64"), axis=0)
+    u2_sh = emit("Concat", [p_1, tail_1], ONNXKerasTensor((2,), "int64"), axis=0)
+    i2_sh = emit("Concat", [p_1, one_i64], ONNXKerasTensor((2,), "int64"), axis=0)
+    data_2d = emit("Reshape", [data, d2_sh], ONNXKerasTensor((None, None), dt))
+    upd_2d = emit("Reshape", [updates, u2_sh], ONNXKerasTensor((None, None), dt))
+    idx_col = emit("Reshape", [flat_row, i2_sh], ONNXKerasTensor((None, 1), "int64"))
+    idx_2d = emit("Expand", [idx_col, u2_sh], ONNXKerasTensor((None, None), "int64"))
+    sc_2d = emit(
+        "ScatterElements",
+        [data_2d, idx_2d, upd_2d],
+        ONNXKerasTensor((None, None), dt),
+        axis=0,
+        reduction=reduction,
+    )
+    return emit("Reshape", [sc_2d, data_sh], spec)
+
+
+def emit_scatter_nd(data, indices, updates, spec, reduction="none"):
+    """Emits `ScatterND`, routing CUDA EP gaps cleanly without integer loss.
+
+    ONNX Runtime's CUDA `ScatterND` kernel only implements atomic reductions
+    (`add`/`max`/`min`/`mul`) for `float16` and `float32`. On CUDA EP:
+    - Integer (`int8`..`uint64`) and `float64` reductions lower to native
+      `ScatterElements(axis=0)` (zero `float32` precision loss or `INT_MAX` overflow).
+    - `bfloat16` routes losslessly through `float32` `ScatterND`.
+    """
+    dt = standardize_dtype(spec.dtype)
+    if (
+        reduction != "none"
+        and dt not in ("float16", "float32")
+        and _uses_cuda_ep()
+    ):
+        if dt not in ("bfloat16", "bool") and indices.shape[-1] is not None:
+            return _emit_scatter_elements_nd(
+                data, indices, updates, spec, reduction
+            )
+        f32_out = emit(
+            "ScatterND",
+            [
+                as_input(data, "float32"),
+                as_input(indices, "int64"),
+                as_input(updates, "float32"),
+            ],
+            ONNXKerasTensor(spec.shape, "float32"),
+            reduction=reduction,
+        )
+        return emit(
+            "Cast",
+            [f32_out],
+            ONNXKerasTensor(spec.shape, dt),
+            to=to_onnx_dtype(dt),
+        )
+    return emit(
+        "ScatterND",
+        [data, indices, updates],
+        spec,
+        reduction=reduction,
+    )
 
 
 def keras_spec(module, op_name, *args, **init_kwargs):

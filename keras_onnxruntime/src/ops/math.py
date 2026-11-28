@@ -35,7 +35,7 @@ def top_k(x, k, sorted=True, is_stable=True):
         )
         return values, core.cast(indices_i64, "int32")
 
-    arr = core.convert_to_tensor(x)
+    arr = np.asarray(core.convert_to_tensor(x))
     k = int(k)
     if k < 0:
         raise ValueError(f"`k` must be non-negative, got {k}.")
@@ -122,12 +122,28 @@ def _segment_reduce(data, segment_ids, reduction, num_segments=None, sorted=Fals
         s_t = tracing.as_input(segment_ids, "int64")
         zero_i64 = tracing.constant(0, "int64")
         if num_segments is None:
-            n_seg_rt = numpy_ops.maximum(
-                zero_i64,
-                numpy_ops.add(
-                    numpy_ops.max(s_t), tracing.constant(1, "int64")
-                ),
-            )
+            if 0 in s_t.shape:
+                n_seg_rt = zero_i64
+            elif None in s_t.shape:
+                n_seg_rt = core.cond(
+                    numpy_ops.equal(
+                        core.shape(s_t)[0], tracing.constant(0, "int64")
+                    ),
+                    lambda: zero_i64,
+                    lambda: numpy_ops.maximum(
+                        zero_i64,
+                        numpy_ops.add(
+                            numpy_ops.max(s_t), tracing.constant(1, "int64")
+                        ),
+                    ),
+                )
+            else:
+                n_seg_rt = numpy_ops.maximum(
+                    zero_i64,
+                    numpy_ops.add(
+                        numpy_ops.max(s_t), tracing.constant(1, "int64")
+                    ),
+                )
             n_seg_static = None
         elif tracing.is_symbolic(num_segments):
             n_seg_rt = tracing.as_input(num_segments, "int64")
@@ -175,9 +191,10 @@ def _segment_reduce(data, segment_ids, reduction, num_segments=None, sorted=Fals
         upd_sym = (
             d_t if tracing.is_symbolic(d_t) else tracing.as_input(d_t, dt)
         )
-        scattered = tracing.emit(
-            "ScatterND",
-            [init_sym, tracing.as_input(idx_2d, "int64"), upd_sym],
+        scattered = tracing.emit_scatter_nd(
+            init_sym,
+            tracing.as_input(idx_2d, "int64"),
+            upd_sym,
             tracing.ONNXKerasTensor(init_sym.shape, dt),
             reduction=reduction,
         )
@@ -379,7 +396,7 @@ def extract_sequences(x, sequence_length, sequence_stride):
             axis=-1,
         )
 
-    arr = core.convert_to_tensor(x)
+    arr = np.asarray(core.convert_to_tensor(x))
     n_frames = 1 + (arr.shape[-1] - seq_len) // stride
     if n_frames <= 0:
         return np.empty((*arr.shape[:-1], 0, seq_len), dtype=arr.dtype)
@@ -546,7 +563,7 @@ def rfft(x, fft_length=None):
         )
         return _split_complex_last_axis(y, out_base, out_dt)
 
-    arr = core.convert_to_tensor(x)
+    arr = np.asarray(core.convert_to_tensor(x))
     orig_dt = standardize_dtype(arr.dtype)
     out_dt = (
         orig_dt
@@ -790,21 +807,22 @@ def stft(
     import scipy.signal
 
     np_work = np.float64 if orig_dt == "float64" else np.float32
-    sig = x_t.astype(np_work, copy=False)
+    sig = np.asarray(x_t, dtype=np_work)
+    win_np = np.asarray(win, dtype=np_work)
     if center:
         pad_w = [(0, 0)] * (sig.ndim - 1) + [(n_fft // 2, n_fft // 2)]
         sig = np.pad(sig, pad_w, mode="reflect")
     zxx = scipy.signal.stft(
         sig,
         fs=1.0,
-        window=win,
+        window=win_np,
         nperseg=n_fft,
         noverlap=n_fft - stride,
         nfft=n_fft,
         boundary=None,
         padded=False,
     )[-1]
-    zxx = zxx * win.sum()
+    zxx = zxx * win_np.sum()
     zxx = np.swapaxes(zxx, -2, -1)
     np_dt = tracing.to_numpy_dtype(orig_dt)
     return np.real(zxx).astype(np_dt), np.imag(zxx).astype(np_dt)

@@ -1,10 +1,12 @@
 import numpy as np
 from keras.src.backend.common.variables import Variable as KerasVariable
 
+from .compiler import tensor as tracing
 from .compiler.tensor import pause_tracing_scope
 from .compiler.tensor import to_numpy_dtype
 from .ops.core import cap_to_32bit
 from .ops.core import convert_to_tensor
+from .tensor import ONNXTensor
 
 # Bumped on every initialization or assignment to any variable.
 _ASSIGNMENT_COUNT = 0
@@ -38,8 +40,14 @@ class Variable(KerasVariable):
     def value(self):
         if self._value is None:
             with pause_tracing_scope():
-                return super().value
-        return super().value
+                val = super().value
+        else:
+            val = super().value
+        if tracing.is_symbolic(val) or isinstance(val, ONNXTensor):
+            return val
+        if isinstance(val, np.ndarray):
+            return ONNXTensor(val, copy=False)
+        return convert_to_tensor(val, dtype=self._dtype)
 
     def _initialize_with_initializer(self, initializer):
         with pause_tracing_scope():

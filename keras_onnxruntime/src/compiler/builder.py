@@ -92,6 +92,7 @@ def _build_model(inputs, outputs, externalize_min_bytes=None):
     ext_arrays = []
 
     def register_const(x):
+        arr = np.asarray(x)
         key = id(x)
         if key in const_names:
             return const_names[key]
@@ -99,15 +100,15 @@ def _build_model(inputs, outputs, externalize_min_bytes=None):
         const_names[key] = const_name
         if (
             externalize_min_bytes is not None
-            and x.nbytes >= externalize_min_bytes
+            and arr.nbytes >= externalize_min_bytes
         ):
-            initializers.append(_external_tensor_proto(x, const_name))
+            initializers.append(_external_tensor_proto(arr, const_name))
             ext_names.append(const_name)
             ext_arrays.append(
-                x if x.flags.c_contiguous else np.ascontiguousarray(x)
+                arr if arr.flags.c_contiguous else np.ascontiguousarray(arr)
             )
         else:
-            initializers.append(numpy_helper.from_array(x, name=const_name))
+            initializers.append(numpy_helper.from_array(arr, name=const_name))
         return const_name
 
     def compile_graph(

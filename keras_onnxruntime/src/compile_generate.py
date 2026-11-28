@@ -15,6 +15,7 @@ from .compiler import resolve_providers
 from .compiler import run_session
 from .ops.core import convert_to_tensor
 from .ops.core import is_tensor
+from .tensor import ONNXTensor
 from .variable import assignment_count
 
 
@@ -40,7 +41,7 @@ def _freeze_static(value):
             "dict",
             tuple((k, _freeze_static(value[k])) for k in sorted(value)),
         )
-    if isinstance(value, (np.ndarray, np.generic)):
+    if isinstance(value, (ONNXTensor, np.ndarray, np.generic)):
         arr = np.asarray(value)
         return (
             "ndarray",
@@ -399,7 +400,8 @@ def make_generate_function(model, generate_step, static_argnames=()):
         session, input_names, output_skeleton, output_present = cached
         results = iter(run_session(session, input_names, arrays))
         flat_outputs = [
-            next(results) if present else None for present in output_present
+            ONNXTensor(next(results), copy=False) if present else None
+            for present in output_present
         ]
         return tree.pack_sequence_as(output_skeleton, flat_outputs)
 

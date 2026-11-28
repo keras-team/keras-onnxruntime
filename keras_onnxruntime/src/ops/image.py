@@ -1029,19 +1029,23 @@ def map_coordinates(
     import scipy.ndimage
 
     coord_dt = standardize_dtype(coord_t.dtype)
-    coord_arr = (
-        coord_t.astype(np.float32)
-        if coord_dt in ("float16", "bfloat16")
-        else coord_t
+    coord_arr = np.asarray(
+        coord_t,
+        dtype=np.float32 if coord_dt in ("float16", "bfloat16") else None,
     )
     padding = [
         (
-            max(-int(np.floor(c.min())) + 1, 0) if c.size > 0 else 0,
-            max(int(np.ceil(c.max())) + 1 - sz, 0) if c.size > 0 else 0,
+            max(-int(np.floor(np.min(c))) + 1, 0) if c.size > 0 else 0,
+            max(int(np.ceil(np.max(c))) + 1 - sz, 0) if c.size > 0 else 0,
         )
         for c, sz in zip(coord_arr, in_t.shape)
     ]
-    shifted = [c + p[0] for p, c in zip(padding, coord_arr)]
+    # Match Keras NumPy backend `np.int64` shift promotion when `p[0] > 0`
+    # so float32 coordinates keep full precision during scipy interpolation.
+    shifted = [
+        c + (np.int64(p[0]) if p[0] else 0)
+        for p, c in zip(padding, coord_arr)
+    ]
     pad_mode = {
         "nearest": "edge",
         "mirror": "reflect",
@@ -1050,9 +1054,9 @@ def map_coordinates(
     np_work_dt = (
         np.float64
         if orig_dt == "float64"
-        else (np.float32 if is_float_dtype(orig_dt) else in_t.dtype)
+        else (np.float32 if is_float_dtype(orig_dt) else tracing.to_numpy_dtype(orig_dt))
     )
-    in_arr = in_t.astype(np_work_dt, copy=False)
+    in_arr = np.asarray(in_t, dtype=np_work_dt)
     if fill_mode == "constant":
         padded = np.pad(
             in_arr, padding, mode=pad_mode, constant_values=fill_value
@@ -1290,8 +1294,8 @@ def affine_transform(
 
     # Eager path matching keras/src/backend/numpy/ops/image.py:593-662 (including c0, c1 channel terms).
     np_comp = np.float64 if orig_dt == "float64" else np.float32
-    imgs = img_t.astype(np_comp, copy=False)
-    tr = tr_t.astype(np_comp, copy=True)
+    imgs = np.asarray(img_t, dtype=np_comp)
+    tr = np.array(tr_t, dtype=np_comp, copy=True)
     need_squeeze = False
     if imgs.ndim == 3:
         imgs = np.expand_dims(imgs, axis=0)
@@ -1822,16 +1826,22 @@ def elastic_transform(
         return warped if comp_dt == orig_dt else core.cast(warped, orig_dt)
 
     was_3d = img_t.ndim == 3
-    x = np.expand_dims(img_t, 0) if was_3d else img_t
+    x = np.asarray(img_t)
+    if was_3d:
+        x = np.expand_dims(x, 0)
     if data_format == "channels_first":
         x = np.transpose(x, (0, 2, 3, 1))
     bsz, h, w, ch = x.shape
     np_in_dt = tracing.to_numpy_dtype(orig_dt)
-    rng = np.random.default_rng(draw_seed(seed))
+    rng = random_ops._numpy_rng(draw_seed(seed))
     dx = rng.normal(size=(bsz, h, w, 1), loc=0.0, scale=1.0).astype(np_in_dt) * np.asarray(sig_val, dtype=np_in_dt)
     dy = rng.normal(size=(bsz, h, w, 1), loc=0.0, scale=1.0).astype(np_in_dt) * np.asarray(sig_val, dtype=np_in_dt)
-    dx = gaussian_blur(dx, kernel_size=ks, sigma=(sig_val, sig_val), data_format="channels_last")[..., 0]
-    dy = gaussian_blur(dy, kernel_size=ks, sigma=(sig_val, sig_val), data_format="channels_last")[..., 0]
+    dx = np.asarray(
+        gaussian_blur(dx, kernel_size=ks, sigma=(sig_val, sig_val), data_format="channels_last")
+    )[..., 0]
+    dy = np.asarray(
+        gaussian_blur(dy, kernel_size=ks, sigma=(sig_val, sig_val), data_format="channels_last")
+    )[..., 0]
     xx, yy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
     dist_x = xx[None, :, :] + float(alpha) * dx.astype(np.float32)
     dist_y = yy[None, :, :] + float(alpha) * dy.astype(np.float32)
@@ -1883,7 +1893,7 @@ def scale_and_translate(
     orig_dt = standardize_dtype(img_t.dtype)
 
     if len(sp_dims) == 0:
-        return img_t if tracing.is_symbolic(img_t) else img_t.copy()
+        return img_t if tracing.is_symbolic(img_t) else np.array(img_t, copy=True)
 
     if any_sym:
         comp_dt = "float64" if orig_dt == "float64" else "float32"
@@ -1938,7 +1948,7 @@ def scale_and_translate(
     tr_arr = core.convert_to_tensor(translation)
     w_dt = np.float64 if orig_dt == "float64" else np.float32
     use_rounding = is_int_dtype(orig_dt)
-    cur = img_t.astype(w_dt, copy=True)
+    cur = np.asarray(img_t, dtype=w_dt).copy()
     for i, d_raw in enumerate(sp_dims):
         d = d_raw % cur.ndim
         m_in, n_out = cur.shape[d], int(out_sh[d])
@@ -1954,7 +1964,9 @@ def scale_and_translate(
         cur = np.tensordot(cur, w_mat, axes=(d, 0))
         cur = np.moveaxis(cur, -1, d)
     if use_rounding:
-        cur = np.clip(np.round(cur), float(img_t.min()), float(img_t.max()))
+        cur = np.clip(
+            np.round(cur), float(np.min(img_t)), float(np.max(img_t))
+        )
     return cur.astype(tracing.to_numpy_dtype(orig_dt))
 
 

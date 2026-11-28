@@ -23,6 +23,7 @@ from .ops.core import cap_to_32bit
 from .ops.core import convert_to_numpy
 from .ops.core import convert_to_tensor
 from .ops.core import is_tensor
+from .tensor import ONNXTensor
 from .variable import assignment_count
 
 
@@ -87,7 +88,7 @@ def _freeze_packed_inputs(node):
 
 
 def _is_nested_array(x):
-    if isinstance(x, (np.ndarray, np.generic)):
+    if isinstance(x, (ONNXTensor, np.ndarray, np.generic)):
         return True
     if isinstance(x, (tuple, list)):
         return bool(x) and all(_is_nested_array(v) for v in x)
@@ -343,6 +344,7 @@ class Trainer(BaseTrainer):
             for _, _, data in epoch_iterator:
                 self._symbolic_build(data[0])
                 break
+            epoch_iterator.reset()
 
         if not isinstance(callbacks, callbacks_module.CallbackList):
             callbacks = callbacks_module.CallbackList(
