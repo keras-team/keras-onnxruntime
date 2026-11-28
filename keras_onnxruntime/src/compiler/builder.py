@@ -3,7 +3,6 @@
 import ctypes
 
 import numpy as np
-import onnxruntime as ort
 from keras.src.backend.common import standardize_dtype
 from onnx import StringStringEntryProto
 from onnx import TensorProto
@@ -11,6 +10,7 @@ from onnx import helper
 from onnx import numpy_helper
 
 from .providers import effective_ort_providers
+from .providers import require_onnxruntime
 from .providers import resolve_providers
 from .tensor import SubgraphSpec
 from .tensor import constant
@@ -92,6 +92,7 @@ def _build_model(inputs, outputs, externalize_min_bytes=None):
     ext_arrays = []
 
     def register_const(x):
+        arr = np.asarray(x)
         key = id(x)
         if key in const_names:
             return const_names[key]
@@ -99,15 +100,15 @@ def _build_model(inputs, outputs, externalize_min_bytes=None):
         const_names[key] = const_name
         if (
             externalize_min_bytes is not None
-            and x.nbytes >= externalize_min_bytes
+            and arr.nbytes >= externalize_min_bytes
         ):
-            initializers.append(_external_tensor_proto(x, const_name))
+            initializers.append(_external_tensor_proto(arr, const_name))
             ext_names.append(const_name)
             ext_arrays.append(
-                x if x.flags.c_contiguous else np.ascontiguousarray(x)
+                arr if arr.flags.c_contiguous else np.ascontiguousarray(arr)
             )
         else:
-            initializers.append(numpy_helper.from_array(x, name=const_name))
+            initializers.append(numpy_helper.from_array(arr, name=const_name))
         return const_name
 
     def compile_graph(
@@ -221,6 +222,7 @@ def _build_model(inputs, outputs, externalize_min_bytes=None):
 
 
 def _to_ort_value(arr):
+    ort = require_onnxruntime()
     contig = arr if arr.flags.c_contiguous else np.ascontiguousarray(arr)
     if standardize_dtype(contig.dtype) == "bfloat16":
         return contig, ort.OrtValue.ortvalue_from_numpy_with_onnx_type(
@@ -277,6 +279,7 @@ def build_session(inputs, outputs, providers=None):
     model, input_names, ext_names, ext_arrays = _build_model(
         inputs, outputs, externalize_min_bytes=_EXTERNALIZE_MIN_BYTES
     )
+    ort = require_onnxruntime()
     resolved_providers = resolve_providers(providers)
     sess_options = ort.SessionOptions()
     ext_pairs = [_to_ort_value(arr) for arr in ext_arrays]
@@ -317,6 +320,7 @@ def _cpu_zero_batch_session(session, model_bytes):
     cpu_sess = getattr(session, "_cpu_zero_session", None)
     if cpu_sess is not None:
         return cpu_sess
+    ort = require_onnxruntime()
     sess_options = ort.SessionOptions()
     ext_names = getattr(session, "_external_names", ())
     ext_buffers = getattr(session, "_external_buffers", None)

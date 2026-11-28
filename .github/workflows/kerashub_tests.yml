@@ -65,4 +65,4 @@ jobs:
 
       - name: Run Tests
         working-directory: ./keras-hub
-        run: pytest keras_hub -n auto --dist loadscope -p keras_onnxruntime.pytest_kerashub_plugin
+        run: pytest keras_hub -n auto --dist loadfile -p keras_onnxruntime.pytest_kerashub_plugin

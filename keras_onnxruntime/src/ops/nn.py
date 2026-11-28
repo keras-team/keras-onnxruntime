@@ -1,3 +1,4 @@
+import builtins
 import math
 
 import numpy as np
@@ -12,6 +13,9 @@ from keras.src.backend.common.backend_utils import (
     check_conv_transpose_input_channels,
 )
 from keras.src.backend.common.backend_utils import (
+    compute_adaptive_pooling_window_sizes,
+)
+from keras.src.backend.common.backend_utils import (
     compute_conv_transpose_output_shape,
 )
 from keras.src.backend.common.backend_utils import (
@@ -21,9 +25,9 @@ from keras.src.backend.config import epsilon as backend_epsilon
 from keras.src.backend.config import floatx
 from keras.src.utils.argument_validation import standardize_tuple
 
+from ..compiler import tensor as tracing
 from . import core
 from . import numpy as numpy_ops
-from ..compiler import tensor as tracing
 
 _SELU_ALPHA = 1.6732632423543772848170429916717
 _SELU_SCALE = 1.0507009873554804934193349852946
@@ -1672,3 +1676,634 @@ def binary_crossentropy(target, output, from_logits=False):
         numpy_ops.log(numpy_ops.subtract(1.0, o_clip)),
     )
     return core.cast(numpy_ops.negative(numpy_ops.add(pos, neg)), out_dt)
+
+
+def sparsemax(x, axis=-1):
+    x_t = _promote_float_input(x)
+    out_dt = standardize_dtype(x_t.dtype)
+    w_dt = "float32" if out_dt in ("float16", "bfloat16") else out_dt
+    logits = core.cast(x_t, w_dt)
+    ax = canonicalize_axis(int(axis), len(logits.shape))
+    logits_sorted = numpy_ops.negative(
+        numpy_ops.sort(numpy_ops.negative(logits), axis=ax)
+    )
+    logits_cumsum = numpy_ops.cumsum(logits_sorted, axis=ax)
+    dim_len = core.shape(logits)[ax]
+    r = core.cast(
+        numpy_ops.arange(1, numpy_ops.add(dim_len, 1), 1, dtype="int32"), w_dt
+    )
+    r = numpy_ops.reshape(
+        r, (1,) * ax + (-1,) + (1,) * (len(logits.shape) - ax - 1)
+    )
+    support = numpy_ops.greater(
+        numpy_ops.subtract(
+            logits_sorted,
+            numpy_ops.divide(numpy_ops.subtract(logits_cumsum, 1.0), r),
+        ),
+        0.0,
+    )
+    k = core.cast(
+        numpy_ops.sum(core.cast(support, "int32"), axis=ax, keepdims=True), w_dt
+    )
+    safe_vals = numpy_ops.where(support, logits_sorted, 0.0)
+    tau = numpy_ops.divide(
+        numpy_ops.subtract(
+            numpy_ops.sum(safe_vals, axis=ax, keepdims=True), 1.0
+        ),
+        k,
+    )
+    return core.cast(numpy_ops.maximum(numpy_ops.subtract(logits, tau), 0.0), out_dt)
+
+
+def multi_hot(inputs, num_classes=None, axis=-1, dtype=None, sparse=False, **kwargs):
+    if sparse:
+        raise ValueError(
+            "Sparse tensors are not supported by the ONNX Runtime backend."
+        )
+    if num_classes is None:
+        num_classes = kwargs.get("depth")
+    x_t = inputs if tracing.is_symbolic(inputs) else core.convert_to_tensor(inputs)
+    out_dt = core.cap_to_32bit(dtype or floatx())
+    red_axis = 1 if len(x_t.shape) > 1 else 0
+    oh = one_hot(core.cast(x_t, "int32"), num_classes, axis=axis, dtype=out_dt)
+    return numpy_ops.max(oh, axis=red_axis)
+
+
+def psnr(x1, x2, max_val):
+    a = x1 if tracing.is_symbolic(x1) else core.convert_to_tensor(x1)
+    b = x2 if tracing.is_symbolic(x2) else core.convert_to_tensor(x2)
+    if len(a.shape) != len(b.shape) or any(
+        d1 is not None and d2 is not None and d1 != d2
+        for d1, d2 in zip(a.shape, b.shape)
+    ):
+        raise ValueError(
+            f"Input shapes {a.shape} and {b.shape} must match for PSNR."
+        )
+    out_dt = numpy_ops._promote(a, b, force_float=True)
+    w_dt = "float32" if out_dt in ("float16", "bfloat16") else out_dt
+    diff = numpy_ops.subtract(core.cast(a, w_dt), core.cast(b, w_dt))
+    mse = numpy_ops.mean(numpy_ops.square(diff))
+    mv = core.cast(
+        max_val if tracing.is_symbolic(max_val) else core.convert_to_tensor(max_val),
+        w_dt,
+    )
+    res = numpy_ops.subtract(
+        numpy_ops.multiply(20.0, numpy_ops.log10(mv)),
+        numpy_ops.multiply(10.0, numpy_ops.log10(mse)),
+    )
+    return core.cast(res, out_dt)
+
+
+def depth_to_space(x, block_size, data_format="channels_last"):
+    data_format = standardize_data_format(data_format)
+    bs = int(block_size)
+    t = x if tracing.is_symbolic(x) else core.convert_to_tensor(x)
+    if len(t.shape) != 4:
+        raise ValueError(
+            f"`depth_to_space` requires a 4D tensor, got shape {t.shape}."
+        )
+    sh = core.shape(t)
+    if data_format == "channels_last":
+        n, h, w, c = sh
+        new_c = (
+            numpy_ops.floor_divide(c, bs * bs)
+            if tracing.is_symbolic(c)
+            else c // (bs * bs)
+        )
+        new_h = numpy_ops.multiply(h, bs) if tracing.is_symbolic(h) else h * bs
+        new_w = numpy_ops.multiply(w, bs) if tracing.is_symbolic(w) else w * bs
+        r = numpy_ops.reshape(t, (n, h, w, bs, bs, new_c))
+        tr = numpy_ops.transpose(r, (0, 1, 3, 2, 4, 5))
+        return numpy_ops.reshape(tr, (n, new_h, new_w, new_c))
+    n, c, h, w = sh
+    new_c = (
+        numpy_ops.floor_divide(c, bs * bs)
+        if tracing.is_symbolic(c)
+        else c // (bs * bs)
+    )
+    new_h = numpy_ops.multiply(h, bs) if tracing.is_symbolic(h) else h * bs
+    new_w = numpy_ops.multiply(w, bs) if tracing.is_symbolic(w) else w * bs
+    r = numpy_ops.reshape(t, (n, new_c, bs, bs, h, w))
+    tr = numpy_ops.transpose(r, (0, 1, 4, 2, 5, 3))
+    return numpy_ops.reshape(tr, (n, new_c, new_h, new_w))
+
+
+def space_to_depth(x, block_size, data_format="channels_last"):
+    data_format = standardize_data_format(data_format)
+    bs = int(block_size)
+    t = x if tracing.is_symbolic(x) else core.convert_to_tensor(x)
+    if len(t.shape) != 4:
+        raise ValueError(
+            f"`space_to_depth` requires a 4D tensor, got shape {t.shape}."
+        )
+    sh = core.shape(t)
+    if data_format == "channels_last":
+        n, h, w, c = sh
+        new_h = numpy_ops.floor_divide(h, bs) if tracing.is_symbolic(h) else h // bs
+        new_w = numpy_ops.floor_divide(w, bs) if tracing.is_symbolic(w) else w // bs
+        new_c = (
+            numpy_ops.multiply(c, bs * bs)
+            if tracing.is_symbolic(c)
+            else c * (bs * bs)
+        )
+        r = numpy_ops.reshape(t, (n, new_h, bs, new_w, bs, c))
+        tr = numpy_ops.transpose(r, (0, 1, 3, 2, 4, 5))
+        return numpy_ops.reshape(tr, (n, new_h, new_w, new_c))
+    n, c, h, w = sh
+    new_h = numpy_ops.floor_divide(h, bs) if tracing.is_symbolic(h) else h // bs
+    new_w = numpy_ops.floor_divide(w, bs) if tracing.is_symbolic(w) else w // bs
+    new_c = (
+        numpy_ops.multiply(c, bs * bs)
+        if tracing.is_symbolic(c)
+        else c * (bs * bs)
+    )
+    r = numpy_ops.reshape(t, (n, c, new_h, bs, new_w, bs))
+    tr = numpy_ops.transpose(r, (0, 1, 3, 5, 2, 4))
+    return numpy_ops.reshape(tr, (n, new_c, new_h, new_w))
+
+
+def unfold(input, kernel_size, dilation=1, padding=0, stride=1):
+    """Sliding local blocks of an NCHW tensor, as `(N, C * kH * kW, L)`."""
+
+    def _pair(val):
+        return (int(val), int(val)) if isinstance(val, int) else (int(val[0]), int(val[1]))
+
+    kH, kW = _pair(kernel_size)
+    dH, dW = _pair(dilation)
+    pH, pW = _pair(padding)
+    sH, sW = _pair(stride)
+    t = input if tracing.is_symbolic(input) else core.convert_to_tensor(input)
+    if len(t.shape) != 4:
+        raise ValueError(f"Input must be a 4D tensor. Received: shape={t.shape}")
+    if t.shape[2] is None or t.shape[3] is None:
+        raise NotImplementedError(
+            "`unfold` with dynamic spatial dimensions is not implemented for "
+            "the onnxruntime backend."
+        )
+    if pH > 0 or pW > 0:
+        t = numpy_ops.pad(t, [(0, 0), (0, 0), (pH, pH), (pW, pW)])
+    n_b = core.shape(t)[0]
+    c_in = t.shape[1] if t.shape[1] is not None else core.shape(t)[1]
+    oH = (t.shape[2] - (kH - 1) * dH - 1) // sH + 1
+    oW = (t.shape[3] - (kW - 1) * dW - 1) // sW + 1
+    blocks = [
+        t[
+            :,
+            :,
+            i * dH : i * dH + (oH - 1) * sH + 1 : sH,
+            j * dW : j * dW + (oW - 1) * sW + 1 : sW,
+        ]
+        for i in range(kH)
+        for j in range(kW)
+    ]
+    stacked = numpy_ops.stack(blocks, axis=2)
+    ckk = (
+        numpy_ops.multiply(c_in, kH * kW)
+        if tracing.is_symbolic(c_in)
+        else c_in * kH * kW
+    )
+    return numpy_ops.reshape(stacked, (n_b, ckk, oH * oW))
+
+
+def fold(x, output_size, kernel_size, dilation=1, padding=0, stride=1):
+    def _pair(val):
+        return (int(val), int(val)) if isinstance(val, int) else (int(val[0]), int(val[1]))
+
+    oH, oW = _pair(output_size)
+    kH, kW = _pair(kernel_size)
+    dH, dW = _pair(dilation)
+    pH, pW = _pair(padding)
+    sH, sW = _pair(stride)
+    t = x if tracing.is_symbolic(x) else core.convert_to_tensor(x)
+    if len(t.shape) != 3:
+        raise ValueError(f"Input must be a 3D tensor. Received: shape={t.shape}")
+    sh = core.shape(t)
+    n_b, ckk = sh[0], sh[1]
+    c_out = (
+        numpy_ops.floor_divide(ckk, kH * kW)
+        if tracing.is_symbolic(ckk)
+        else ckk // (kH * kW)
+    )
+    nH = (oH + 2 * pH - dH * (kH - 1) - 1) // sH + 1
+    nW = (oW + 2 * pW - dW * (kW - 1) - 1) // sW + 1
+    oH_pad = oH + 2 * pH
+    oW_pad = oW + 2 * pW
+    patches = numpy_ops.reshape(t, (n_b, c_out, kH, kW, nH, nW))
+
+    def _dilate_2d(plane):
+        cur = plane
+        if sH > 1 and nH > 1:
+            z_h = numpy_ops.zeros((n_b, c_out, nH, sH - 1, nW), dtype=cur.dtype)
+            cur = numpy_ops.concatenate(
+                [numpy_ops.expand_dims(cur, 3), z_h], axis=3
+            )
+            cur = numpy_ops.reshape(cur, (n_b, c_out, nH * sH, nW))[
+                :, :, : (nH - 1) * sH + 1, :
+            ]
+        if sW > 1 and nW > 1:
+            h_cur = cur.shape[2]
+            z_w = numpy_ops.zeros(
+                (n_b, c_out, h_cur, nW, sW - 1), dtype=cur.dtype
+            )
+            cur = numpy_ops.concatenate(
+                [numpy_ops.expand_dims(cur, 4), z_w], axis=4
+            )
+            cur = numpy_ops.reshape(cur, (n_b, c_out, h_cur, nW * sW))[
+                :, :, :, : (nW - 1) * sW + 1
+            ]
+        return cur
+
+    acc = None
+    span_h = (nH - 1) * sH + 1
+    span_w = (nW - 1) * sW + 1
+    for i in range(kH):
+        for j in range(kW):
+            sub = _dilate_2d(patches[:, :, i, j, :, :])
+            top = i * dH
+            left = j * dW
+            bot = oH_pad - (top + span_h)
+            right = oW_pad - (left + span_w)
+            padded = numpy_ops.pad(
+                sub, [(0, 0), (0, 0), (top, bot), (left, right)]
+            )
+            acc = padded if acc is None else numpy_ops.add(acc, padded)
+    if pH > 0 or pW > 0:
+        acc = acc[:, :, pH : oH_pad - pH, pW : oW_pad - pW]
+    return acc
+
+
+def _adaptive_gather_indices(in_len, out_len, big_w):
+    starts = np.floor((np.arange(out_len) * in_len) / out_len).astype(np.int32)
+    ends = np.ceil((np.arange(1, out_len + 1) * in_len) / out_len).astype(np.int32)
+    is_big = (ends - starts) == big_w
+    small_w = big_w - 1
+    small_pool_len = in_len - small_w + 1
+    return np.where(is_big, starts + small_pool_len, starts).astype(np.int32)
+
+
+def _adaptive_pool_1d_step(x_3d, out_len, mode):
+    in_len = x_3d.shape[1]
+    if out_len == 1:
+        return (
+            numpy_ops.mean(x_3d, axis=1, keepdims=True)
+            if mode == "average"
+            else numpy_ops.max(x_3d, axis=1, keepdims=True)
+        )
+    if in_len is not None and in_len == out_len:
+        return x_3d
+    if in_len is None:
+        raise NotImplementedError(
+            "Adaptive pooling with dynamic input spatial dimension and "
+            "`output_size > 1` is not implemented for the onnxruntime backend."
+        )
+    small_w, big_w = compute_adaptive_pooling_window_sizes(in_len, out_len)
+    gather_idx = _adaptive_gather_indices(in_len, out_len, big_w)
+    pool_fn = average_pool if mode == "average" else max_pool
+    p_small = pool_fn(
+        x_3d, pool_size=small_w, strides=1, padding="valid", data_format="channels_last"
+    )
+    p_big = pool_fn(
+        x_3d, pool_size=big_w, strides=1, padding="valid", data_format="channels_last"
+    )
+    combined = numpy_ops.concatenate([p_small, p_big], axis=1)
+    return numpy_ops.take(combined, gather_idx, axis=1)
+
+
+def _adaptive_pool_nd(inputs, output_size, mode, data_format):
+    data_format = standardize_data_format(data_format)
+    t = inputs if tracing.is_symbolic(inputs) else core.convert_to_tensor(inputs)
+    if mode == "average":
+        t = _promote_float_input(t)
+    spatial_rank = len(t.shape) - 2
+    if spatial_rank not in (1, 2, 3):
+        raise ValueError(
+            f"Adaptive pooling supports 1D/2D/3D inputs, got rank {len(t.shape)}."
+        )
+    out_sizes = standardize_tuple(output_size, spatial_rank, "output_size")
+    if data_format == "channels_first":
+        perm_in = [0, *range(2, spatial_rank + 2), 1]
+        t = numpy_ops.transpose(t, perm_in)
+
+    sh = list(core.shape(t))
+    n_b, c_ch = sh[0], sh[-1]
+    cur = t
+    cur_spatial = sh[1:-1]
+
+    for ax_idx, out_k in enumerate(out_sizes):
+        in_k = cur.shape[1 + ax_idx]
+        # Move target spatial axis `1 + ax_idx` just before channels (`spatial_rank`)
+        other_sp = [1 + i for i in range(spatial_rank) if i != ax_idx]
+        perm = [0, *other_sp, 1 + ax_idx, spatial_rank + 1]
+        if perm != list(range(spatial_rank + 2)):
+            cur = numpy_ops.transpose(cur, perm)
+        other_dims = [cur_spatial[i] for i in range(spatial_rank) if i != ax_idx]
+        cur_3d = numpy_ops.reshape(
+            cur, (-1, in_k if in_k is not None else cur_spatial[ax_idx], c_ch)
+        )
+        pooled_3d = _adaptive_pool_1d_step(cur_3d, out_k, mode)
+        cur = numpy_ops.reshape(pooled_3d, (n_b, *other_dims, out_k, c_ch))
+        if perm != list(range(spatial_rank + 2)):
+            inv_perm = [perm.index(i) for i in range(spatial_rank + 2)]
+            cur = numpy_ops.transpose(cur, inv_perm)
+        cur_spatial[ax_idx] = out_k
+
+    if data_format == "channels_first":
+        perm_out = [0, spatial_rank + 1, *range(1, spatial_rank + 1)]
+        cur = numpy_ops.transpose(cur, perm_out)
+    return cur
+
+
+def adaptive_average_pool(inputs, output_size, data_format=None):
+    return _adaptive_pool_nd(inputs, output_size, "average", data_format)
+
+
+def adaptive_max_pool(inputs, output_size, data_format=None):
+    return _adaptive_pool_nd(inputs, output_size, "max", data_format)
+
+
+def ctc_loss(target, output, target_length, output_length, mask_index=0):
+    t_lbl = core.cast(
+        target if tracing.is_symbolic(target) else core.convert_to_tensor(target),
+        "int32",
+    )
+    out_raw = output if tracing.is_symbolic(output) else core.convert_to_tensor(output)
+    t_len = core.cast(
+        target_length
+        if tracing.is_symbolic(target_length)
+        else core.convert_to_tensor(target_length),
+        "int32",
+    )
+    o_len = core.cast(
+        output_length
+        if tracing.is_symbolic(output_length)
+        else core.convert_to_tensor(output_length),
+        "int32",
+    )
+    res_dt = standardize_dtype(dtypes.result_type(out_raw.dtype, "float32"))
+    out_f = core.cast(out_raw, res_dt)
+    sh_o = core.shape(out_f)
+    sh_t = core.shape(t_lbl)
+    b_sz, max_in_len, num_cls = sh_o[0], sh_o[1], out_f.shape[2]
+    max_lbl_len = sh_t[1]
+    log_eps = -1e5
+
+    def _paddings(lengths, max_l):
+        idx = numpy_ops.reshape(
+            numpy_ops.arange(0, max_l, 1, dtype="int32"), (1, -1)
+        )
+        return core.cast(
+            numpy_ops.greater_equal(idx, numpy_ops.expand_dims(lengths, -1)),
+            res_dt,
+        )
+
+    tgt_pad = _paddings(t_len, max_lbl_len)
+    out_pad = _paddings(o_len, max_in_len)
+    logprobs = log_softmax(out_f, axis=-1)
+    lbl_lens = numpy_ops.subtract(
+        core.cast(max_lbl_len, "int32"),
+        core.cast(numpy_ops.sum(tgt_pad, axis=1), "int32"),
+    )
+    rep_eq = core.cast(
+        numpy_ops.equal(t_lbl[:, :-1], t_lbl[:, 1:]), res_dt
+    )
+    repeat = numpy_ops.pad(rep_eq, [(0, 0), (0, 1)])
+    lp_phi = numpy_ops.transpose(
+        logprobs[:, :, int(mask_index) : int(mask_index) + 1], (1, 0, 2)
+    )
+    oh_tgt = one_hot(t_lbl, num_classes=num_cls, dtype=res_dt)
+    lp_emit = numpy_ops.transpose(
+        numpy_ops.einsum("btk,bnk->btn", logprobs, oh_tgt), (1, 0, 2)
+    )
+    max_lbl_p1 = (
+        numpy_ops.add(max_lbl_len, 1)
+        if tracing.is_symbolic(max_lbl_len)
+        else max_lbl_len + 1
+    )
+    phi_0 = numpy_ops.concatenate(
+        [
+            numpy_ops.zeros((b_sz, 1), dtype=res_dt),
+            numpy_ops.full((b_sz, max_lbl_len), log_eps, dtype=res_dt),
+        ],
+        axis=1,
+    )
+    emit_0 = numpy_ops.full((b_sz, max_lbl_len), log_eps, dtype=res_dt)
+    out_pad_t = numpy_ops.transpose(out_pad, (1, 0))
+
+    def _upd_phi(phi, score):
+        return numpy_ops.concatenate(
+            [phi[:, :1], numpy_ops.logaddexp(phi[:, 1:], score)], axis=-1
+        )
+
+    def _step(i, state):
+        prev_phi, prev_emit = state
+        prev_phi_orig = prev_phi
+        prev_phi = _upd_phi(
+            prev_phi,
+            numpy_ops.add(prev_emit, numpy_ops.multiply(log_eps, repeat)),
+        )
+        lp_e_i = lp_emit[i]
+        lp_p_i = lp_phi[i]
+        pad_i = numpy_ops.reshape(out_pad_t[i], (b_sz, 1))
+        next_emit = numpy_ops.logaddexp(
+            numpy_ops.add(prev_phi[:, :-1], lp_e_i),
+            numpy_ops.add(prev_emit, lp_e_i),
+        )
+        next_phi = numpy_ops.add(prev_phi, lp_p_i)
+        next_phi = _upd_phi(
+            next_phi,
+            numpy_ops.add(
+                numpy_ops.add(prev_emit, lp_p_i),
+                numpy_ops.multiply(log_eps, numpy_ops.subtract(1.0, repeat)),
+            ),
+        )
+        one_m_pad = numpy_ops.subtract(1.0, pad_i)
+        next_emit = numpy_ops.add(
+            numpy_ops.multiply(pad_i, prev_emit),
+            numpy_ops.multiply(one_m_pad, next_emit),
+        )
+        next_phi = numpy_ops.add(
+            numpy_ops.multiply(pad_i, prev_phi_orig),
+            numpy_ops.multiply(one_m_pad, next_phi),
+        )
+        return next_phi, next_emit
+
+    last_phi, last_emit = core.fori_loop(0, max_in_len, _step, (phi_0, emit_0))
+    final_phi = _upd_phi(last_phi, last_emit)
+    if tracing.is_symbolic(max_lbl_p1):
+        cols = numpy_ops.reshape(
+            numpy_ops.arange(0, max_lbl_p1, 1, dtype="int32"), (1, -1)
+        )
+        oh_len = core.cast(
+            numpy_ops.equal(cols, numpy_ops.expand_dims(lbl_lens, 1)), res_dt
+        )
+    else:
+        oh_len = one_hot(lbl_lens, num_classes=max_lbl_p1, dtype=res_dt)
+    return numpy_ops.negative(
+        numpy_ops.sum(numpy_ops.multiply(final_phi, oh_len), axis=-1)
+    )
+
+
+def _ctc_beam_search_eager(
+    inputs, sequence_lengths, beam_width=100, top_paths=1, mask_index=0
+):
+    seq_lens = core.convert_to_tensor(sequence_lengths, dtype="int32")
+    batch_size, max_seq_len, num_classes = inputs.shape
+    log_p = np.asarray(log_softmax(inputs, axis=-1))
+    seqlen_mask = np.arange(max_seq_len)[None, :] >= seq_lens[:, None]
+    if mask_index is None:
+        mask_index = num_classes - 1
+    log_p = np.flip(log_p, axis=2)
+    mask_idx = num_classes - int(mask_index) - 1
+    pad_val = -1
+
+    init_paths = np.full(
+        (batch_size, 2 * beam_width, max_seq_len), pad_val, dtype=np.int32
+    )
+    num_init = builtins.min(num_classes, beam_width)
+    max_cls = np.argsort(log_p[:, 0], axis=1)[:, -num_init:]
+    init_paths[:, :num_init, 0] = np.where(
+        max_cls == mask_idx, pad_val, max_cls
+    )
+    init_scores = np.full((batch_size, 2 * beam_width), -np.inf, dtype=log_p.dtype)
+    init_scores[:, :num_init] = np.take_along_axis(log_p[:, 0], max_cls, axis=1)
+    init_masked = init_paths[:, :, 0] == pad_val
+
+    def _merge_scores(u_inv, sc):
+        sc_max = np.max(sc)
+        if not np.isfinite(sc_max):
+            return np.full_like(sc, -np.inf)
+        sc_exp = np.exp(sc - sc_max)
+        merged = np.zeros_like(sc)
+        np.add.at(merged, u_inv, sc_exp)
+        with np.errstate(divide="ignore"):
+            return np.log(merged) + sc_max
+
+    def _decode_one(paths, scores, masked, x_seq, sm_seq):
+        for x_t, is_pad in zip(x_seq[1:], sm_seq[1:]):
+            if is_pad:
+                continue
+            paths = np.repeat(paths, num_classes, axis=0)
+            scores = np.repeat(scores, num_classes)
+            prev_masked = np.repeat(masked, num_classes)
+            tail_idx = np.argmax(paths == pad_val, axis=1)
+            p_rng = np.arange(2 * beam_width * num_classes)
+            tails = np.where(
+                tail_idx == 0, pad_val, paths[p_rng, tail_idx - 1]
+            )
+            cls = np.arange(num_classes)
+            cls[mask_idx] = pad_val
+            cls = np.tile(cls, 2 * beam_width)
+            masked = cls == pad_val
+            cls = np.where((~prev_masked) & (tails == cls), pad_val, cls)
+            paths[p_rng, tail_idx] = cls
+            scores = scores + np.tile(x_t, 2 * beam_width)
+
+            paths, u_inv = np.unique(paths, return_inverse=True, axis=0)
+            pad_sz = (2 * num_classes * beam_width) - len(paths)
+            if pad_sz > 0:
+                paths = np.pad(
+                    paths, [[0, pad_sz], [0, 0]], constant_values=pad_val
+                )
+            paths = paths[: 2 * num_classes * beam_width]
+            u_inv = np.reshape(u_inv, (-1,))
+            e_sc = _merge_scores(u_inv, np.where(masked, -np.inf, scores))
+            m_sc = _merge_scores(u_inv, np.where(masked, scores, -np.inf))
+            tot = np.logaddexp(e_sc, m_sc)
+            top_i = np.argsort(tot, kind="stable")[-beam_width:]
+            paths = np.tile(paths[top_i], (2, 1))
+            scores = np.concatenate([e_sc[top_i], m_sc[top_i]])
+            masked = np.concatenate(
+                [np.zeros(beam_width, bool), np.ones(beam_width, bool)]
+            )
+
+        paths, u_inv = np.unique(paths, return_inverse=True, axis=0)
+        pad_sz = (2 * num_classes * beam_width) - len(paths)
+        if pad_sz > 0:
+            paths = np.pad(paths, [[0, pad_sz], [0, 0]], constant_values=pad_val)
+        paths = paths[: 2 * num_classes * beam_width]
+        u_inv = np.reshape(u_inv, (-1,))
+        scores = _merge_scores(u_inv, scores)
+        top_i = np.argsort(scores)[-top_paths:][::-1]
+        return paths[top_i], scores[top_i]
+
+    decoded = [
+        _decode_one(p, s, m, i_s, sm_s)
+        for p, s, m, i_s, sm_s in zip(
+            init_paths, init_scores, init_masked, log_p, seqlen_mask
+        )
+    ]
+    paths_out = np.stack([r[0] for r in decoded])
+    scores_out = np.stack([r[1] for r in decoded])
+    paths_out = np.where(
+        paths_out == pad_val, pad_val, num_classes - paths_out - 1
+    )
+    return np.transpose(paths_out, (1, 0, 2)), scores_out
+
+
+def ctc_decode(
+    inputs,
+    sequence_lengths,
+    strategy="greedy",
+    beam_width=100,
+    top_paths=1,
+    merge_repeated=True,
+    mask_index=0,
+):
+    inp_raw = inputs if tracing.is_symbolic(inputs) else core.convert_to_tensor(inputs)
+    res_dt = standardize_dtype(dtypes.result_type(inp_raw.dtype, "float32"))
+    inp = core.cast(inp_raw, res_dt)
+    seq_lens = core.cast(
+        sequence_lengths
+        if tracing.is_symbolic(sequence_lengths)
+        else core.convert_to_tensor(sequence_lengths),
+        "int32",
+    )
+    if strategy == "greedy":
+        sh = core.shape(inp)
+        b_sz, max_len, num_cls = sh[0], sh[1], sh[2]
+        m_idx = (
+            numpy_ops.subtract(core.cast(num_cls, "int32"), 1)
+            if mask_index is None
+            else int(mask_index)
+        )
+        indices = numpy_ops.argmax(inp, axis=-1)
+        scores = numpy_ops.max(inp, axis=-1)
+        t_pos = numpy_ops.reshape(
+            numpy_ops.arange(0, max_len, 1, dtype="int32"), (1, -1)
+        )
+        seq_mask = numpy_ops.greater_equal(
+            t_pos, numpy_ops.expand_dims(seq_lens, -1)
+        )
+        indices = numpy_ops.where(seq_mask, m_idx, indices)
+        scores = numpy_ops.where(seq_mask, 0.0, scores)
+        if merge_repeated:
+            rep_mask = numpy_ops.equal(indices[:, 1:], indices[:, :-1])
+            rep_mask = numpy_ops.pad(rep_mask, [(0, 0), (1, 0)])
+            indices = numpy_ops.where(rep_mask, m_idx, indices)
+        inv_mask = numpy_ops.equal(indices, m_idx)
+        indices = numpy_ops.where(inv_mask, -1, indices)
+        max_len_i32 = core.cast(max_len, "int32")
+        order = numpy_ops.broadcast_to(t_pos, (b_sz, max_len))
+        order = numpy_ops.where(inv_mask, max_len_i32, order)
+        sort_idx = numpy_ops.argsort(order, axis=-1)
+        indices = numpy_ops.take_along_axis(indices, sort_idx, axis=-1)
+        neg_sum = numpy_ops.expand_dims(
+            numpy_ops.negative(numpy_ops.sum(scores, axis=1)), -1
+        )
+        return numpy_ops.expand_dims(indices, 0), core.cast(neg_sum, res_dt)
+    if strategy == "beam_search":
+        if tracing.any_symbolic(inp, seq_lens):
+            raise NotImplementedError(
+                "Symbolic `ctc_decode` with `strategy='beam_search'` is not "
+                "implemented yet in the onnxruntime backend."
+            )
+        return _ctc_beam_search_eager(
+            inp,
+            seq_lens,
+            beam_width=int(beam_width),
+            top_paths=int(top_paths),
+            mask_index=mask_index,
+        )
+    raise ValueError(
+        f"Invalid strategy {strategy}. Supported values are 'greedy' and 'beam_search'."
+    )

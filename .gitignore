@@ -9,6 +9,7 @@ venv/
 build/
 develop-eggs/
 dist/
+tmp_build_dir/
 downloads/
 eggs/
 .eggs/

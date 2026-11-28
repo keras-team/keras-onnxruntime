@@ -1,10 +1,11 @@
+import builtins
 import math
+import sys
 
 import numpy as np
 from keras.src.backend.common import is_float_dtype
 from keras.src.backend.common import standardize_dtype
 from keras.src.backend.config import floatx
-# Re-exported here: Keras looks `SeedGenerator` and `make_default_seed` up on `backend.random`.
 from keras.src.random.seed_generator import SeedGenerator  # noqa: F401
 from keras.src.random.seed_generator import draw_seed
 from keras.src.random.seed_generator import make_default_seed  # noqa: F401
@@ -12,10 +13,16 @@ from keras.src.random.seed_generator import make_default_seed  # noqa: F401
 from .compiler import tensor as tracing
 from .ops import core
 from .ops import numpy as numpy_ops
+from .tensor import wrap_module_eager_outputs
 
 
 def seed_dtype():
     return "int32"
+
+
+def _numpy_rng(seed_val):
+    """NumPy generator from a drawn seed; int32 seed state may be negative."""
+    return np.random.default_rng(np.asarray(seed_val).astype(np.uint32))
 
 
 def _normalize_shape(shape):
@@ -91,7 +98,7 @@ def normal(shape, mean=0.0, stddev=1.0, dtype=None, seed=None):
         return z if comp_dt == dtype else core.cast(z, dtype)
     shape = _normalize_shape(dims)
     seed_val = draw_seed(seed)
-    rng = np.random.default_rng(seed_val)
+    rng = _numpy_rng(seed_val)
     return rng.normal(loc=mean, scale=stddev, size=shape).astype(
         tracing.to_numpy_dtype(dtype)
     )
@@ -163,7 +170,7 @@ def truncated_normal(shape, mean=0.0, stddev=1.0, dtype=None, seed=None):
 
     shape = _normalize_shape(dims)
     seed_val = draw_seed(seed)
-    rng = np.random.default_rng(seed_val)
+    rng = _numpy_rng(seed_val)
     np_dt = tracing.to_numpy_dtype(dtype)
     flat_size = math.prod(shape)
     if flat_size == 0:
@@ -212,7 +219,7 @@ def uniform(shape, minval=0.0, maxval=1.0, dtype=None, seed=None):
         return u if comp_dt == dtype else core.cast(u, dtype)
     shape = _normalize_shape(dims)
     seed_val = draw_seed(seed)
-    rng = np.random.default_rng(seed_val)
+    rng = _numpy_rng(seed_val)
     return rng.uniform(low=minval, high=maxval, size=shape).astype(
         tracing.to_numpy_dtype(dtype)
     )
@@ -351,7 +358,7 @@ def categorical(logits, num_samples, dtype="int32", seed=None):
     if num_classes == 0:
         raise ValueError("`logits` last dimension (`num_classes`) must be > 0.")
     seed_val = draw_seed(seed)
-    rng = np.random.default_rng(seed_val)
+    rng = _numpy_rng(seed_val)
     np_dt = tracing.to_numpy_dtype(dtype)
     if n_samples == 0 or math.prod(batch_shape) == 0:
         return np.empty((*batch_shape, n_samples), dtype=np_dt)
@@ -399,7 +406,7 @@ def randint(shape, minval, maxval, dtype="int32", seed=None):
         return clamped if dtype == clamp_dt else core.cast(clamped, dtype)
     shape = _normalize_shape(dims)
     seed_val = draw_seed(seed)
-    rng = np.random.default_rng(seed_val)
+    rng = _numpy_rng(seed_val)
     return rng.integers(
         low=minval, high=maxval, size=shape, dtype=tracing.to_numpy_dtype(dtype)
     )
@@ -463,7 +470,7 @@ def dropout(inputs, rate, noise_shape=None, seed=None):
         return numpy_ops.where(mask, scaled, numpy_ops.zeros_like(in_t))
     arr = core.convert_to_tensor(inputs)
     seed_val = draw_seed(seed)
-    rng = np.random.default_rng(seed_val)
+    rng = _numpy_rng(seed_val)
     if noise_shape is None:
         resolved_shape = arr.shape
     else:
@@ -475,3 +482,155 @@ def dropout(inputs, rate, noise_shape=None, seed=None):
     mask = np.broadcast_to(rng.uniform(size=resolved_shape) < keep_prob, arr.shape)
     scaled = (arr / np.array(keep_prob, dtype=arr.dtype)).astype(arr.dtype)
     return np.where(mask, scaled, np.zeros_like(arr))
+
+
+def _derive_subseed(seed, salt):
+    if seed is None:
+        return None
+    if isinstance(seed, (int, np.integer)):
+        return (int(seed) * 1664525 + 1013904223 + int(salt)) & 0x7FFFFFFF
+    return seed
+
+
+def shuffle(x, axis=0, seed=None):
+    from keras.src.backend.common.backend_utils import canonicalize_axis
+
+    t = x if tracing.is_symbolic(x) else core.convert_to_tensor(x)
+    ax = canonicalize_axis(int(axis), len(t.shape))
+    if tracing.is_symbolic(t) or tracing.in_tracing_scope():
+        t_sym = numpy_ops._as_symbolic_tensor(t)
+        u = uniform((core.shape(t_sym)[ax],), dtype="float32", seed=seed)
+        perm = numpy_ops.argsort(u, axis=0)
+        return numpy_ops.take(t_sym, perm, axis=ax)
+    seed_val = draw_seed(seed)
+    rng = _numpy_rng(seed_val)
+    return rng.permuted(t, axis=ax)
+
+
+def gamma(shape, alpha, dtype=None, seed=None):
+    dtype = core.cap_to_32bit(dtype or floatx())
+    if not is_float_dtype(dtype):
+        raise ValueError(f"`gamma` requires a float `dtype`, got {dtype}.")
+    dims = numpy_ops._unpack_dims(shape)
+    if tracing.in_tracing_scope() or tracing.any_symbolic(dims, alpha):
+        a = tracing.as_input(numpy_ops._as_symbolic_tensor(alpha), "float32")
+        out_tmpl = _symbolic_template(dims, "float32")
+        a_b = numpy_ops.add(a, numpy_ops.zeros_like(out_tmpl, dtype="float32"))
+        b_sh = core.shape(a_b)
+        small = numpy_ops.less(a_b, 1.0)
+        a_boost = numpy_ops.where(small, numpy_ops.add(a_b, 1.0), a_b)
+        d = numpy_ops.subtract(a_boost, 1.0 / 3.0)
+        c = numpy_ops.divide(1.0, numpy_ops.sqrt(numpy_ops.multiply(9.0, d)))
+        z = normal(b_sh, dtype="float32", seed=_derive_subseed(seed, 11))
+        v = numpy_ops.power(
+            numpy_ops.maximum(1e-6, numpy_ops.add(1.0, numpy_ops.multiply(c, z))),
+            3.0,
+        )
+        samp = numpy_ops.multiply(d, v)
+        u_boost = numpy_ops.maximum(
+            1e-7,
+            uniform(
+                b_sh,
+                minval=0.0,
+                maxval=1.0,
+                dtype="float32",
+                seed=_derive_subseed(seed, 29),
+            ),
+        )
+        boost_factor = numpy_ops.power(
+            u_boost, numpy_ops.divide(1.0, numpy_ops.maximum(a_b, 1e-7))
+        )
+        samp = numpy_ops.where(
+            small, numpy_ops.multiply(samp, boost_factor), samp
+        )
+        return samp if dtype == "float32" else core.cast(samp, dtype)
+    norm_shape = _normalize_shape(dims)
+    a_np = core.convert_to_tensor(alpha, dtype="float32")
+    seed_val = draw_seed(seed)
+    rng = _numpy_rng(seed_val)
+    return rng.gamma(a_np, scale=1.0, size=norm_shape).astype(
+        tracing.to_numpy_dtype(dtype)
+    )
+
+
+def beta(shape, alpha, beta, dtype=None, seed=None):
+    dtype = core.cap_to_32bit(dtype or floatx())
+    if not is_float_dtype(dtype):
+        raise ValueError(f"`beta` requires a float `dtype`, got {dtype}.")
+    dims = numpy_ops._unpack_dims(shape)
+    if tracing.in_tracing_scope() or tracing.any_symbolic(dims, alpha, beta):
+        g1 = gamma(dims, alpha, dtype="float32", seed=_derive_subseed(seed, 3))
+        g2 = gamma(dims, beta, dtype="float32", seed=_derive_subseed(seed, 7))
+        res = numpy_ops.divide_no_nan(g1, numpy_ops.add(g1, g2))
+        return res if dtype == "float32" else core.cast(res, dtype)
+    norm_shape = _normalize_shape(dims)
+    a_np = core.convert_to_tensor(alpha, dtype="float32")
+    b_np = core.convert_to_tensor(beta, dtype="float32")
+    seed_val = draw_seed(seed)
+    rng = _numpy_rng(seed_val)
+    return rng.beta(a=a_np, b=b_np, size=norm_shape).astype(
+        tracing.to_numpy_dtype(dtype)
+    )
+
+
+def binomial(shape, counts, probabilities, dtype=None, seed=None):
+    dtype = core.cap_to_32bit(dtype or floatx())
+    dims = numpy_ops._unpack_dims(shape)
+    if tracing.in_tracing_scope() or tracing.any_symbolic(
+        dims, counts, probabilities
+    ):
+        c_f = tracing.as_input(numpy_ops._as_symbolic_tensor(counts), "float32")
+        p_f = numpy_ops.clip(
+            tracing.as_input(
+                numpy_ops._as_symbolic_tensor(probabilities), "float32"
+            ),
+            0.0,
+            1.0,
+        )
+        tmpl = _symbolic_template(dims, "float32")
+        c_b = numpy_ops.add(c_f, numpy_ops.zeros_like(tmpl, dtype="float32"))
+        p_b = numpy_ops.add(p_f, numpy_ops.zeros_like(c_b, dtype="float32"))
+        b_sh = core.shape(p_b)
+        n_int = numpy_ops.maximum(0, core.cast(numpy_ops.floor(c_b), "int32"))
+        max_n = (
+            numpy_ops.max(n_int)
+            if builtins.all(d is None or d > 0 for d in n_int.shape)
+            else tracing.constant(0, "int32")
+        )
+
+        def _exact_trials():
+            def _trial(step_i, acc):
+                u_i = uniform(b_sh, minval=0.0, maxval=1.0, dtype="float32", seed=None)
+                active = numpy_ops.less(step_i, n_int)
+                hit = numpy_ops.logical_and(active, numpy_ops.less(u_i, p_b))
+                return numpy_ops.add(acc, core.cast(hit, "float32"))
+
+            return core.fori_loop(
+                0, max_n, _trial, numpy_ops.zeros(b_sh, dtype="float32")
+            )
+
+        def _normal_approx():
+            mu = numpy_ops.multiply(core.cast(n_int, "float32"), p_b)
+            var = numpy_ops.multiply(mu, numpy_ops.subtract(1.0, p_b))
+            z = normal(b_sh, dtype="float32", seed=seed)
+            raw = numpy_ops.round(
+                numpy_ops.add(mu, numpy_ops.multiply(numpy_ops.sqrt(var), z))
+            )
+            return numpy_ops.clip(raw, 0.0, core.cast(n_int, "float32"))
+
+        res = core.cond(
+            numpy_ops.less_equal(max_n, 256), _exact_trials, _normal_approx
+        )
+        res.shape = p_b.shape
+        return core.cast(res, dtype)
+    norm_shape = _normalize_shape(dims)
+    c_np = core.convert_to_tensor(counts).astype("int64")
+    p_np = core.convert_to_tensor(probabilities, dtype="float32").astype("float64")
+    seed_val = draw_seed(seed)
+    rng = _numpy_rng(seed_val)
+    return rng.binomial(n=c_np, p=p_np, size=norm_shape).astype(
+        tracing.to_numpy_dtype(dtype)
+    )
+
+
+wrap_module_eager_outputs(sys.modules[__name__], exclude=("seed_dtype",))

@@ -5,7 +5,23 @@ import contextlib
 import os
 import threading
 
-import onnxruntime as ort
+try:
+    import onnxruntime as ort
+except ImportError:  # pragma: no cover - exercised via unit test
+    ort = None
+
+_ORT_INSTALL_HINT = (
+    "`onnxruntime` is not installed. Install the CPU runtime with "
+    '`pip install "keras-onnxruntime[cpu]"` or the NVIDIA CUDA runtime with '
+    '`pip install "keras-onnxruntime[gpu]"`.'
+)
+
+
+def require_onnxruntime():
+    """Returns the imported `onnxruntime` module or raises an actionable error."""
+    if ort is None:
+        raise ImportError(_ORT_INSTALL_HINT)
+    return ort
 
 # Auto-enabled only when a dedicated GPU wheel (`onnxruntime-gpu` or
 # `onnxruntime-directml`) is installed. `CoreMLExecutionProvider` is bundled in
@@ -225,7 +241,7 @@ def _maybe_preload_cuda_dlls(resolved):
         if _CUDA_DLLS_PRELOADED:
             return
         try:
-            preload = getattr(ort, "preload_dlls", None)
+            preload = getattr(ort, "preload_dlls", None) if ort is not None else None
             if callable(preload):
                 try:
                     preload()
@@ -248,7 +264,7 @@ def resolve_providers(providers=None, available_providers=None):
     available = (
         list(available_providers)
         if available_providers is not None
-        else list(ort.get_available_providers())
+        else list(require_onnxruntime().get_available_providers())
     )
     available_set = set(available)
 
