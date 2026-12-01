@@ -1,6 +1,6 @@
-# keras-onnxruntime
+# ONNX Runtime backend implementation for Keras
 
-An ONNX Runtime pluggable inference backend for **Keras 3** and **KerasHub**.
+`keras-onnxruntime` is an ONNX Runtime pluggable inference backend for **Keras 3** and **KerasHub**.
 
 `keras-onnxruntime` runs Keras 3 models and pretrained KerasHub architectures (`Qwen3CausalLM`, `SmolVLM2CausalLM`, `Gemma4CausalLM`, `ModernBertTextEmbedder`, `BertTextClassifier`, CNNs, and Functional/Subclassed models) directly on **ONNX Runtime**; the backend itself has **zero runtime dependency on TensorFlow, JAX, or PyTorch**.
 
@@ -36,13 +36,31 @@ pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
 
 > **Note (Google Colab):** If `keras` was already imported in the notebook session before installing, click **Runtime -> Restart session** before running model code.
 
-### Local Development
+## Configuring your backend
 
-```bash
-pip install -U "git+https://github.com/keras-team/keras.git"
-pip install -e ".[cpu,dev,kerashub]"
-pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
+Set `KERAS_ALLOW_UNOFFICIAL_BACKEND=1`, then select the backend either with the environment variable `KERAS_BACKEND` or in your local config file at `~/.keras/keras.json`. Example:
+
 ```
+export KERAS_ALLOW_UNOFFICIAL_BACKEND=1
+export KERAS_BACKEND="onnxruntime"
+```
+
+In Colab, you can do:
+
+```python
+import os
+
+os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
+os.environ["KERAS_BACKEND"] = "onnxruntime"
+
+import keras
+```
+
+**Note:** The backend must be configured before importing `keras`, and the backend cannot be changed after
+the package has been imported.
+
+**Note:** The ONNX Runtime backend is an inference-only backend. It runs `model.predict()`, `model.evaluate()`
+and KerasHub `generate()`. `model.fit()` and `model.train_on_batch()` raise `NotImplementedError`.
 
 ## Execution Providers & Device Scoping
 
@@ -176,16 +194,54 @@ print(
 )
 ```
 
-## Architecture & Operator Coverage
+## Architecture
 
-- **`keras_onnxruntime/src/compiler/`, `src/tensor.py`, `compile_generate.py`, & `keras_hub.py`**: Symbolic `ONNXKerasTensor` graph recorder (`Loop` / `If` subgraphs, `bfloat16` / `float16` auto-fallback, fancy & boolean indexing, `CUDAExecutionProvider` `ScatterElements` / `ScatterND` reduction routing), immutable `ONNXTensor` eager tensor wrapper (`_TensorOpsMixin` with `KerasTensor` delegation), ONNX opset 18 dtype/schema guardrails, topological builder (`IR v9`), execution-provider discovery & `keras.device(...)` scoping (`providers.py`), zero-copy external-initializer `onnxruntime.InferenceSession` compiler, and automatic KerasHub `.generate()` hook (`make_generate_function`).
-- **`keras_onnxruntime/src/ops/numpy.py`**: Complete `keras.ops.numpy` parity — elementwise arithmetic & trig/hyperbolic/bitwise ops, Keras 3.16 dtype promotion (`cap_to_32bit`), comparisons & logical ops, `where` (1-arg & 3-arg), `select`, `nonzero`, `broadcast_arrays`, `slogdet`, `divide_no_nan`, reductions (`sum`, `prod`, `mean`, `var`, `std`, `max`, `min`, `any`, `all`, `argmax`, `argmin`, `cumsum`, `cumprod`, `quantile`, `percentile`, `median`), binning & set/search ops (`bincount`, `histogram`, `unique`, `searchsorted`, `digitize`, `isin`, `unravel_index`), rounding & predicates (`floor`, `ceil`, `trunc`, `round`, `isnan`, `isinf`, `isposinf`, `isneginf`, `isfinite`, `isreal`, `signbit`, `nan_to_num`), tensor manipulation (`reshape`, `transpose`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `hstack`, `vstack`, `stack`, `append`, `split`, `array_split`, symbolic `tile` & `repeat`, `pad`, `flip`, `roll`, `rot90`, `meshgrid`, `take`, `take_along_axis`, `broadcast_to`, `tril`, `triu`, `tri`, `vander`, `eye`, `identity`, `empty`, `empty_like`, `diag`, `diagonal`, `trace`, `view`), contractions (`matmul`, `dot`, `tensordot`, `einsum` with IEEE FP32 accumulation on FP16, `cross`, `kron`), plus secondary & signal fallbacks (`average`, `ptp`, `diff`, `sinc`, `i0`, `trapezoid`, `bartlett`, `kaiser`, `vectorize`, `ldexp`, `nextafter`, `lcm`, `logaddexp`, `logaddexp2`, `heaviside`, `cov`, `corrcoef`, `allclose`, `hypot`, `cbrt`, `angle`, `copysign`).
-- **`keras_onnxruntime/src/ops/nn.py`**: 1D/2D/3D `conv`, `depthwise_conv`, `separable_conv`, `conv_transpose`, `max_pool`, `average_pool`, `adaptive_average_pool`, `adaptive_max_pool`, `fold`, `unfold`, `depth_to_space`, `space_to_depth`, `psnr`, `multi_hot`, fused & general `layer_normalization`, `rms_normalization`, `batch_normalization`, `moments`, `one_hot`, `dot_product_attention` (MHA, GQA, MQA, causal, masked), CTC (`ctc_loss`, `ctc_decode`), cross-entropy losses (`categorical_crossentropy`, `sparse_categorical_crossentropy`, `binary_crossentropy`), `softmax`, `log_softmax`, `gelu`, `silu`/`swish`, `relu`, `relu6`, `elu`, `selu`, `celu`, `leaky_relu`, `softplus`, `softsign`, `soft_shrink`, `sparse_plus`, `sparse_sigmoid`, `glu`, `tanh_shrink`, `hard_tanh`, `hard_shrink`, `threshold`, `mish`, `log_sigmoid`, `hard_sigmoid`, `hard_silu`/`hard_swish`, `sparsemax`, and `squareplus`.
-- **`keras_onnxruntime/src/ops/{math,linalg,image,core}.py`, `rnn.py`, `random.py` & `trainer.py`**: Spectral & segment ops (`fft`, `fft2`, `ifft2`, `rfft`, `irfft`, `stft`, `istft`, `erf`, `erfinv`, `lgamma`, `rsqrt`, `logsumexp`, `top_k`, `in_top_k`, `extract_sequences`, `segment_sum`, `segment_max`), linear algebra (`qr`, `svd`, `cholesky`, `inv`, `solve`, `solve_triangular`, `lu_factor`, `norm`, `matrix_power`, `pinv`, `slogdet`), full `ops.image` (`resize` with bilinear/nearest/bicubic/lanczos3/lanczos5/area & antialiasing, `affine_transform`, `perspective_transform`, `map_coordinates`, `scale_and_translate`, `gaussian_blur`, `elastic_transform`, `crop_images`, `pad_images`, `rgb_to_grayscale`, `rgb_to_hsv`, `hsv_to_rgb`), recurrent loops (`rnn`), symbolic & eager `random.*` (`seed_dtype`, `shuffle`, `gamma`, `beta`, `binomial`, etc.), `slice`, `slice_update`, `scatter`, `scatter_update`, `while_loop`, `fori_loop`, `cond`, `switch`, `scan`, `map`, `vectorized_map`, `associative_scan`, and `Trainer` (`epoch_iterator.reset()`).
+- **`keras_onnxruntime/src/compiler/`**: the symbolic `ONNXKerasTensor` graph recorder (including `Loop` / `If` subgraphs), ONNX opset 18 dtype guardrails, the `ModelProto` builder, execution-provider discovery with `keras.device(...)` scoping, and the `onnxruntime.InferenceSession` compiler with zero-copy external weights.
+- **`keras_onnxruntime/src/tensor.py`**: the immutable eager `ONNXTensor`.
+- **`keras_onnxruntime/src/ops/`**: the `keras.ops` namespaces `numpy`, `nn`, `math`, `linalg`, `image` and `core`. Ops compute with NumPy/SciPy for concrete inputs and record ONNX nodes when an input is symbolic.
+- **`keras_onnxruntime/src/random.py`, `rnn.py` & `trainer.py`**: random ops, recurrent loops, and the `Trainer` behind `predict()` and `evaluate()`.
+- **`keras_onnxruntime/src/compile_generate.py` & `keras_hub.py`**: compiled autoregressive generation and the KerasHub `generate()` hook (`make_generate_function`).
 
-## Running Tests
+Tests for operations and dtypes that are not supported yet are skipped, see [Skipped tests](#skipped-tests).
 
-`tests/` covers ONNX Runtime–specific internals (`CUDAExecutionProvider` / `keras.device` scoping, `> 2 GB` zero-copy external weight binding, opset-18 IR & `Loop`/`If` compiler invariants, and `make_generate_function`):
+## Local development
+
+For development, you need the `keras-onnxruntime` repository checked out
+locally, together with the `keras` and `keras-hub` repositories. That's because
+most of the unit tests code is in those two repositories.
+
+We first check out the `keras` and `keras-hub` repositories.
+
+```
+gh repo clone keras-team/keras
+gh repo clone keras-team/keras-hub
+```
+
+To run the Keras or KerasHub suite, first install the test dependencies of that
+repository, as CI does.
+
+```
+pip install -r keras/requirements.txt      # for the Keras suite
+pip install -r keras-hub/requirements.txt  # for the KerasHub suite
+```
+
+Assuming you have a fork of `keras-onnxruntime`, you will run the following.
+This also installs `keras-onnxruntime` locally so that `keras` can find and
+import the `keras_onnxruntime` module.
+
+```
+gh repo clone <your_github_handle>/keras-onnxruntime
+cd keras-onnxruntime
+pip install -U "git+https://github.com/keras-team/keras.git"
+pip install -e ".[cpu,dev,kerashub]"
+pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
+cd ..
+```
+
+### Running tests
+
+There are three suites. The first one runs from the root of this repository,
+the other two from the root of the `keras` and `keras-hub` checkouts.
 
 ```bash
 # 1. ONNX Runtime compiler, session, provider & KerasHub parity tests
@@ -200,4 +256,52 @@ KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_HOME=../keras-onnxruntime/.github/workflo
 KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_BACKEND=onnxruntime \
   pytest keras_hub -n auto --dist loadfile \
   -p keras_onnxruntime.pytest_kerashub_plugin
+```
+
+All three run against Keras and KerasHub `master`, on every pull request and
+in a nightly workflow.
+
+### Skipped tests
+
+Tests of the shared suites that the backend cannot pass yet are skipped through
+two lists at the root of this repository. They are found next to the package,
+so they apply with the editable install above.
+
+- `excluded_tests.txt`: Keras tests, one full pytest node id per line.
+- `excluded_kerashub_tests.txt`: KerasHub tests, one full pytest node id or
+  path prefix per line, applied by `keras_onnxruntime.pytest_kerashub_plugin`.
+
+### When to add a test under `tests/`
+
+The Keras and KerasHub suites are the main tests of this backend. `tests/`
+holds what they cannot see: the ONNX compiler invariants (opset 18 guardrails,
+`Loop` / `If` subgraphs), the traced ONNX path of an op with dynamic shapes,
+execution providers and `keras.device` scoping, sessions, `> 2 GB` zero-copy
+weights, `make_generate_function`, and end-to-end KerasHub parity checks. Write
+such a test for the general contract of the op, not for the model that exposed
+the bug. When a shared-suite test already covers the behaviour, fix the backend
+or add the test to a skip list, and do not add a copy here.
+
+## Formatting the code
+
+The code is linted with [Ruff](https://docs.astral.sh/ruff/), including import
+sorting, run through `pre-commit`. The first time you are setting up the repo,
+please run `pre-commit install`. Note that this needs to be done only once at
+the beginning.
+
+Now, whenever you run `git commit -m "<message>"`, the code is automatically
+linted and fixable errors are fixed. If there's any error, the commit will not
+go through. Please fix the error (most of the times, the error is fixed
+automatically by the linter) and re-run the following:
+
+```
+git add .
+git commit -m "<message>"
+```
+
+In case you want to run the above manually on all files, you can do the
+following:
+
+```
+pre-commit run --all-files
 ```
