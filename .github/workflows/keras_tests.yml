@@ -7,6 +7,11 @@ on:
         description: "Per-job timeout in minutes"
         type: number
         default: 120
+    outputs:
+      keras-sha:
+        value: ${{ jobs.run_cpu_tests.outputs.keras-sha }}
+      failed-tests:
+        value: ${{ jobs.run_cpu_tests.outputs.failed-tests }}
 
 permissions:
   contents: read
@@ -16,6 +21,9 @@ jobs:
     name: Run keras tests
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout }}
+    outputs:
+      keras-sha: ${{ steps.keras.outputs.sha }}
+      failed-tests: ${{ steps.summary.outputs.failed }}
 
     env:
       KERAS_ALLOW_UNOFFICIAL_BACKEND: "1"
@@ -35,6 +43,10 @@ jobs:
           ref: master
           path: keras
           persist-credentials: false
+
+      - name: Record keras commit
+        id: keras
+        run: echo "sha=$(git -C keras rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python 3.11
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -63,4 +75,11 @@ jobs:
 
       - name: Run Tests
         working-directory: ./keras
-        run: pytest keras -n auto --dist loadfile --ignore keras/src/applications --ignore keras/src/wrappers
+        run: |
+          set -o pipefail
+          pytest keras -n auto --dist loadfile --ignore keras/src/applications --ignore keras/src/wrappers | tee "$RUNNER_TEMP/pytest.log"
+
+      - name: Collect failed tests
+        id: summary
+        if: always()
+        run: bash keras-onnxruntime/.github/scripts/collect_failed_tests.sh "$RUNNER_TEMP/pytest.log"
