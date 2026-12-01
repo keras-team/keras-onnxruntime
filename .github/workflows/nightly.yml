@@ -27,3 +27,63 @@ jobs:
     uses: ./.github/workflows/kerashub_tests.yml # zizmor: ignore[self-repository]
     with:
       timeout: 240
+
+  report:
+    name: Report failure
+    needs: [backend_tests, keras_tests, kerashub_tests]
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || !github.event.repository.fork) &&
+      (needs.backend_tests.result != 'success' ||
+      needs.keras_tests.result != 'success' ||
+      needs.kerashub_tests.result != 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - name: Checkout ${{ github.ref }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BACKEND_RESULT: ${{ needs.backend_tests.result }}
+          KERAS_RESULT: ${{ needs.keras_tests.result }}
+          KERASHUB_RESULT: ${{ needs.kerashub_tests.result }}
+          KERAS_SHA: ${{ needs.keras_tests.outputs.keras-sha }}
+          KERASHUB_SHA: ${{ needs.kerashub_tests.outputs.keras-hub-sha }}
+          KERAS_FAILED: ${{ needs.keras_tests.outputs.failed-tests }}
+          KERASHUB_FAILED: ${{ needs.kerashub_tests.outputs.failed-tests }}
+        run: bash .github/scripts/report_nightly_failure.sh
+
+  resolve:
+    name: Close the tracking issue
+    needs: [backend_tests, keras_tests, kerashub_tests]
+    # Runs on main only, a manual run on a branch says nothing about main.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      needs.backend_tests.result == 'success' &&
+      needs.keras_tests.result == 'success' &&
+      needs.kerashub_tests.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+
+    steps:
+      - name: Close the open tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          issue=$(gh issue list --label ci-nightly --state open \
+            --author "app/github-actions" --json number --jq '.[0].number // empty')
+          if [ -n "$issue" ]; then
+            gh issue close "$issue" --comment "The nightly run passed again: $RUN_URL"
+          fi
