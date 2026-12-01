@@ -200,6 +200,56 @@ def test_unsupported_traced_dtypes_and_arguments_name_op_and_dtype():
         _ = x[::idx]
 
 
+def test_pad_accepts_symbolic_pad_width():
+    """A pad amount computed from a run-time shape feeds the ONNX `Pad` input."""
+    x = placeholder((None, 3), "float32")
+    ids = placeholder((None,), "int32")
+    fixed = np.arange(6, dtype="float32").reshape(2, 3)
+    cap = 4
+    seq_len = ops.shape(x)[0]
+    amount = ((seq_len + cap - 1) // cap) * cap - seq_len
+
+    outputs = [
+        ops.pad(x, [[0, amount], [0, 0]]),
+        ops.pad(ids, [[0, amount]], constant_values=-1),
+        ops.pad(x, [[amount, 0], [1, 2]], mode="edge"),
+        ops.pad(fixed, [[0, amount], [0, 0]]),
+        numpy_ops.pad(x, [amount, 1]),
+        numpy_ops.pad(x, amount),
+        numpy_ops.pad(x, [amount]),
+        numpy_ops.pad(x, [[amount]]),
+    ]
+    assert [o.shape for o in outputs[:4]] == [
+        (None, 3),
+        (None,),
+        (None, 6),
+        (None, 3),
+    ]
+    with pytest.raises(NotImplementedError, match="symbolic `pad_width`"):
+        ops.pad(x, [[0, amount], [0, 0]], mode="symmetric")
+    with pytest.raises(ValueError, match="negative"):
+        ops.pad(x, [[-1, amount], [0, 0]])
+
+    for n in (5, 8, 2):
+        x_np = np.arange(n * 3, dtype="float32").reshape(n, 3)
+        ids_np = np.arange(n, dtype="int32")
+        p = -n % cap
+        results, _ = run_graph([x, ids], outputs, [x_np, ids_np])
+        expected = [
+            np.pad(x_np, [[0, p], [0, 0]]),
+            np.pad(ids_np, [[0, p]], constant_values=-1),
+            np.pad(x_np, [[p, 0], [1, 2]], mode="edge"),
+            np.pad(fixed, [[0, p], [0, 0]]),
+            np.pad(x_np, [p, 1]),
+            np.pad(x_np, p),
+            np.pad(x_np, [p]),
+            np.pad(x_np, [[p]]),
+        ]
+        for got, exp in zip(results, expected):
+            assert got.dtype == exp.dtype
+            np.testing.assert_array_equal(got, exp)
+
+
 @pytest.mark.parametrize(
     "module",
     [
