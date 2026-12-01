@@ -1,6 +1,7 @@
 # Tests in keras-team/keras-hub that use operations or dtypes not yet supported by the onnxruntime backend.
 # Each line is one full pytest node id or path prefix, matched by keras_onnxruntime.pytest_kerashub_plugin.
 keras_hub/src/layers/preprocessing/preprocessing_layer_test.py::PreprocessingLayerTest::test_grain_runs_on_cpu
+keras_hub/src/models/moonshine/moonshine_audio_to_text_preprocessor_test.py::MoonshineAudioToTextPreprocessorTest::test_grain_pipeline_generate_preprocess
 keras_hub/src/models/muse_glimmer/muse_glimmer_causal_lm_preprocessor_test.py::MuseGlimmerCausalLMPreprocessorTest::test_image_layout_matches_the_hf_processor
 keras_hub/src/models/muse_glimmer/muse_glimmer_causal_lm_preprocessor_test.py::MuseGlimmerCausalLMPreprocessorTest::test_video_layout_matches_the_hf_processor_float32_rounding
 keras_hub/src/models/muse_glimmer/muse_glimmer_causal_lm_preprocessor_test.py::MuseGlimmerCausalLMPreprocessorTest::test_video_layout_matches_the_hf_processor_repeating_timestamp

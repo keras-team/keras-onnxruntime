@@ -1337,9 +1337,18 @@ def take(x, indices, axis=None):
         )
     return np.asarray(np.take(x_arr, idx_arr, axis=axis), dtype=x_arr.dtype)
 
+def _is_symbolic_scalar(v):
+    return tracing.is_symbolic(v) and v.ndim == 0
+
+
+def _pad_amount(v):
+    """A static pad amount as `int`; a symbolic scalar is kept as it is."""
+    return v if _is_symbolic_scalar(v) else int(v)
+
+
 def _normalize_pad_width(pad_width, ndim):
-    if isinstance(pad_width, (int, np.integer)):
-        pairs = [(int(pad_width), int(pad_width))] * ndim
+    if isinstance(pad_width, (int, np.integer)) or _is_symbolic_scalar(pad_width):
+        pairs = [(_pad_amount(pad_width), _pad_amount(pad_width))] * ndim
     else:
         seq = list(pad_width)
         if not seq:
@@ -1348,11 +1357,11 @@ def _normalize_pad_width(pad_width, ndim):
             raise ValueError(
                 f"`pad_width` must match tensor rank {ndim}, got {pad_width}."
             )
-        if isinstance(seq[0], (int, np.integer)):
+        if isinstance(seq[0], (int, np.integer)) or _is_symbolic_scalar(seq[0]):
             if len(seq) == 1:
-                pairs = [(int(seq[0]), int(seq[0]))] * ndim
+                pairs = [(_pad_amount(seq[0]), _pad_amount(seq[0]))] * ndim
             elif len(seq) == 2:
-                pairs = [(int(seq[0]), int(seq[1]))] * ndim
+                pairs = [(_pad_amount(seq[0]), _pad_amount(seq[1]))] * ndim
             else:
                 raise ValueError(
                     "`pad_width` flat sequence must have length 1 or 2, "
@@ -1363,9 +1372,9 @@ def _normalize_pad_width(pad_width, ndim):
             for pw in seq:
                 pw_seq = list(pw)
                 if len(pw_seq) == 1:
-                    norm.append((int(pw_seq[0]), int(pw_seq[0])))
+                    norm.append((_pad_amount(pw_seq[0]), _pad_amount(pw_seq[0])))
                 elif len(pw_seq) == 2:
-                    norm.append((int(pw_seq[0]), int(pw_seq[1])))
+                    norm.append((_pad_amount(pw_seq[0]), _pad_amount(pw_seq[1])))
                 else:
                     raise ValueError(
                         "`pad_width` entries must have length 1 or 2, "
@@ -1380,7 +1389,10 @@ def _normalize_pad_width(pad_width, ndim):
                     "`pad_width` must have the same length as `x.shape`. "
                     f"Received pad_width={pad_width} for rank {ndim}."
                 )
-    if builtins.any(b < 0 or a < 0 for b, a in pairs):
+    # A symbolic amount is only known at run time, so it cannot be checked here.
+    if builtins.any(
+        not tracing.is_symbolic(v) and v < 0 for pair in pairs for v in pair
+    ):
         raise ValueError(
             f"`pad_width` cannot contain negative values, got {pad_width}."
         )
@@ -1392,7 +1404,7 @@ def pad(x, pad_width, mode="constant", constant_values=None):
             "Argument `constant_values` can only be provided when "
             f"`mode == 'constant'`. Received: mode={mode}"
         )
-    if tracing.any_symbolic(x, constant_values):
+    if tracing.any_symbolic(x, constant_values, pad_width):
         if mode not in ("constant", "reflect", "edge", "symmetric"):
             raise NotImplementedError(
                 f"`pad` with mode={mode!r} is not implemented yet for the "
@@ -1404,6 +1416,11 @@ def pad(x, pad_width, mode="constant", constant_values=None):
             return x_t if tracing.is_symbolic(x_t) else core.convert_to_tensor(x_t)
         x_dtype = standardize_dtype(x_t.dtype)
         if mode == "symmetric":
+            if tracing.any_symbolic(pairs):
+                raise NotImplementedError(
+                    "`pad` with mode='symmetric' and a symbolic `pad_width` is "
+                    "not implemented yet for the onnxruntime backend."
+                )
             cur = x_t if tracing.is_symbolic(x_t) else tracing.constant(x_t, x_dtype)
             for ax, (b, a) in enumerate(pairs):
                 if b == 0 and a == 0:
@@ -1449,10 +1466,10 @@ def pad(x, pad_width, mode="constant", constant_values=None):
             return cur
         pads_1d = [b for b, _ in pairs] + [a for _, a in pairs]
         out_shape = tuple(
-            None if d is None else d + b + a
+            None if d is None or tracing.any_symbolic(b, a) else d + b + a
             for d, (b, a) in zip(x_t.shape, pairs)
         )
-        inputs = [x_t, tracing.constant(pads_1d, "int64")]
+        inputs = [x_t, _shape_tensor(pads_1d)]
         if mode == "constant" and constant_values is not None:
             inputs.append(reshape(tracing.as_input(constant_values, x_dtype), ()))
         return tracing.emit(
