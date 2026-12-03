@@ -1367,3 +1367,93 @@ def test_pr_d_review_regressions(monkeypatch):
     )
 
 
+def test_traced_passthrough_ops_preserve_64bit_onnx_dtype():
+    """Shape/layout/index ops must keep `int64` ONNX dtype under `x64_mode='off'`."""
+    x_np = np.arange(1, 7, dtype="int64").reshape(2, 3)
+    idx_np = np.array([[2, 0, 1], [1, 2, 0]], dtype="int64")
+    cases = [
+        ("getitem_newaxis", lambda a, _: a[:, None]),
+        ("slice", lambda a, _: ops.slice(a, [0, 0], [2, 2])),
+        ("reshape", lambda a, _: ops.reshape(a, (3, 2))),
+        ("transpose", lambda a, _: ops.transpose(a, (1, 0))),
+        ("expand_dims", lambda a, _: ops.expand_dims(a, -1)),
+        ("squeeze", lambda a, _: ops.squeeze(ops.expand_dims(a, -1), axis=-1)),
+        ("split", lambda a, _: ops.split(a, 2, axis=0)[0]),
+        ("repeat", lambda a, _: ops.repeat(a, 2, axis=1)),
+        ("triu", lambda a, _: ops.triu(a)),
+        ("tril", lambda a, _: ops.tril(a)),
+        ("take_along_axis", lambda a, idx: ops.take_along_axis(a, idx, axis=1)),
+        ("diagonal", lambda a, _: ops.diagonal(a)),
+    ]
+    for name, fn in cases:
+        x_ph = placeholder((2, 3), "int64")
+        idx_ph = placeholder((2, 3), "int64")
+        out = fn(x_ph, idx_ph)
+        assert out.dtype == "int64", f"{name} changed traced dtype to {out.dtype}"
+        plus_one = ops.add(out, 1)
+        sess, in_names = build_session([x_ph, idx_ph], [plus_one])
+        (got,) = run_session(sess, in_names, [x_np, idx_np])
+        assert got.dtype == np.int64, f"{name} executed with dtype {got.dtype}"
+
+
+def test_binary_ops_preserve_narrow_dtype_with_python_scalars():
+    """Python scalars stay weakly typed across binary ops (eager and traced)."""
+    for dtype, scalar in [
+        ("int8", 3),
+        ("uint32", 3),
+        ("float16", 1.5),
+        ("bfloat16", 1.5),
+    ]:
+        np_dt = ml_dtypes.bfloat16 if dtype == "bfloat16" else np.dtype(dtype)
+        arr = np.array([1, 2], dtype=np_dt)
+        ph = placeholder((2,), dtype)
+        for op_fn in (ops.kron, ops.dot):
+            for left, right in ((arr, scalar), (scalar, arr)):
+                eager = op_fn(left, right)
+                assert keras.backend.standardize_dtype(eager.dtype) == dtype
+            for left, right in ((ph, scalar), (scalar, ph)):
+                traced_out = op_fn(left, right)
+                assert traced_out.dtype == dtype
+                sess, in_names = build_session([ph], [traced_out])
+                (got,) = run_session(sess, in_names, [arr])
+                assert got.dtype == np_dt
+
+    for dtype in ("int8", "uint16"):
+        arr = np.array([4, 6], dtype=dtype)
+        ph = placeholder((2,), dtype)
+        for left, right in ((arr, 3), (3, arr)):
+            eager = ops.lcm(left, right)
+            assert keras.backend.standardize_dtype(eager.dtype) == dtype
+        for left, right in ((ph, 3), (3, ph)):
+            traced_out = ops.lcm(left, right)
+            assert traced_out.dtype == dtype
+            sess, in_names = build_session([ph], [traced_out])
+            (got,) = run_session(sess, in_names, [arr])
+            assert got.dtype == np.dtype(dtype)
+
+    for dtype in ("float16", "bfloat16"):
+        np_dt = ml_dtypes.bfloat16 if dtype == "bfloat16" else np.dtype(dtype)
+        arr = np.array([1.0, 2.0], dtype=np_dt)
+        ph = placeholder((2,), dtype)
+        for op_fn in (ops.divide_no_nan, ops.arctan2):
+            for left, right in ((arr, 2.0), (2.0, arr)):
+                eager = op_fn(left, right)
+                assert keras.backend.standardize_dtype(eager.dtype) == dtype
+            for left, right in ((ph, 2.0), (2.0, ph)):
+                traced_out = op_fn(left, right)
+                assert traced_out.dtype == dtype
+                sess, in_names = build_session([ph], [traced_out])
+                (got,) = run_session(sess, in_names, [arr])
+                assert got.dtype == np_dt
+        assert (
+            keras.backend.standardize_dtype(ops.gammainc(arr, 2.0).dtype)
+            == dtype
+        )
+
+    arr_i8 = np.array([1, 2], dtype="int8")
+    assert keras.backend.standardize_dtype(
+        ops.tensordot(arr_i8, 3, axes=0).dtype
+    ) == "int8"
+    assert keras.backend.standardize_dtype(
+        ops.einsum("i,->i", arr_i8, 3).dtype
+    ) == "int8"
