@@ -162,7 +162,10 @@ def slice(inputs, start_indices, shape):
     if not tracing.any_symbolic(start_indices, shape_items):
         starts = [int(start) for start in start_indices]
         sizes = [int(size) for size in shape_items]
-        spec = tracing.keras_spec("core", "Slice", x, starts, shape=tuple(sizes))
+        spec = tracing.with_dtype(
+            tracing.keras_spec("core", "Slice", x, starts, shape=tuple(sizes)),
+            x.dtype,
+        )
         ends = [None if size == -1 else start + size for start, size in zip(starts, sizes)]
         return tracing.emit_slice(x, starts, ends, range(ndim), spec)
 

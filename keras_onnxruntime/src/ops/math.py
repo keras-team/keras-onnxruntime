@@ -1172,9 +1172,9 @@ def gammainc(x1, x2):
         raise NotImplementedError(
             "Symbolic `gammainc` is not implemented for the onnxruntime backend."
         )
+    dt = numpy_ops._promote(x1, x2, force_float=True)
     a1 = core.convert_to_tensor(x1)
     a2 = core.convert_to_tensor(x2)
-    dt = numpy_ops._promote(a1, a2, force_float=True)
     work_dt = np.float32 if dt in ("float16", "bfloat16") else tracing.to_numpy_dtype(dt)
     return scipy.special.gammainc(a1.astype(work_dt), a2.astype(work_dt)).astype(
         tracing.to_numpy_dtype(dt)

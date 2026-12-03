@@ -455,7 +455,9 @@ def _getitem_symbolic(x, key):
             cur = emit(
                 "Unsqueeze",
                 [cur, constant(unsqueeze_axes, "int64")],
-                spec if spec is not None else ONNXKerasTensor(out_shape, x.dtype),
+                with_dtype(spec, x.dtype)
+                if spec is not None
+                else ONNXKerasTensor(out_shape, x.dtype),
             )
         return cur
 
@@ -1317,3 +1319,16 @@ def keras_spec(module, op_name, *args, **init_kwargs):
     ops_module = importlib.import_module(f"keras.src.ops.{module}")
     operation = getattr(ops_module, op_name)(**init_kwargs)
     return operation.compute_output_spec(*args)
+
+
+def with_dtype(spec, dtype):
+    """Keeps `spec`'s inferred shape(s) while binding the actual ONNX `dtype`.
+
+    Under `x64_mode="off"`, Keras's `compute_output_spec` canonicalizes 64-bit
+    dtypes to 32-bit, whereas ONNX shape/layout/indexing nodes preserve their
+    input tensor's element type without casting.
+    """
+    dtype = standardize_dtype(dtype)
+    if isinstance(spec, (list, tuple)):
+        return [ONNXKerasTensor(s.shape, dtype) for s in spec]
+    return ONNXKerasTensor(spec.shape, dtype)

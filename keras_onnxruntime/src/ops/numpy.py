@@ -77,7 +77,7 @@ def _binary(onnx_op, keras_op, x1, x2, dtype=None):
 
 def _unary(onnx_op, keras_op, x, dtype=None):
     spec = tracing.keras_spec("numpy", keras_op, x)
-    out_dt = dtype or spec.dtype
+    out_dt = dtype or standardize_dtype(x.dtype)
     spec = tracing.ONNXKerasTensor(spec.shape, out_dt)
     return tracing.emit(onnx_op, [tracing.as_input(x, out_dt)], spec)
 
@@ -698,7 +698,10 @@ def reshape(x, newshape):
                 raise ValueError(
                     f"Cannot infer `-1` in reshape target {dims} containing 0."
                 )
-            spec = tracing.keras_spec("numpy", "Reshape", x_t, newshape=tuple(dims))
+            spec = tracing.with_dtype(
+                tracing.keras_spec("numpy", "Reshape", x_t, newshape=tuple(dims)),
+                x_dtype,
+            )
             return tracing.emit("Reshape", [x_t, _shape_tensor(dims)], spec, **attrs)
         static = [None if tracing.is_symbolic(d) or int(d) == -1 else int(d) for d in dims]
         return tracing.emit(
@@ -787,7 +790,9 @@ def broadcast_arrays(*args):
 
 def transpose(x, axes=None):
     if tracing.is_symbolic(x):
-        spec = tracing.keras_spec("numpy", "Transpose", x, axes=axes)
+        spec = tracing.with_dtype(
+            tracing.keras_spec("numpy", "Transpose", x, axes=axes), x.dtype
+        )
         attrs = {} if axes is None else {"perm": [a % x.ndim for a in axes]}
         return tracing.emit("Transpose", [x], spec, **attrs)
     return np.transpose(_as_eager_tensor(x), axes)
@@ -807,13 +812,17 @@ def moveaxis(x, source, destination):
 
 def expand_dims(x, axis):
     if tracing.is_symbolic(x):
-        spec = tracing.keras_spec("numpy", "ExpandDims", x, axis=axis)
+        spec = tracing.with_dtype(
+            tracing.keras_spec("numpy", "ExpandDims", x, axis=axis), x.dtype
+        )
         return tracing.emit("Unsqueeze", [x, tracing.constant(_axes(axis), "int64")], spec)
     return np.expand_dims(_as_eager_tensor(x), axis)
 
 def squeeze(x, axis=None):
     if tracing.is_symbolic(x):
-        spec = tracing.keras_spec("numpy", "Squeeze", x, axis=axis)
+        spec = tracing.with_dtype(
+            tracing.keras_spec("numpy", "Squeeze", x, axis=axis), x.dtype
+        )
         axes = _axes(axis)
         if axes == []:
             return x
@@ -868,13 +877,13 @@ def matmul(x1, x2):
     ).astype(tracing.to_numpy_dtype(dt))
 
 def einsum(subscripts, *operands, **kwargs):
-    xs = [op if tracing.is_symbolic(op) else _as_eager_tensor(op) for op in operands]
     explicit_dtype = kwargs.pop("dtype", None)
     dtype = (
         core.cap_to_32bit(explicit_dtype)
         if explicit_dtype is not None
-        else _contraction_dtype(*xs)
+        else _contraction_dtype(*operands)
     )
+    xs = [op if tracing.is_symbolic(op) else _as_eager_tensor(op) for op in operands]
     if tracing.any_symbolic(xs):
         equation = _canonicalize_einsum_equation(subscripts)
         spec = tracing.keras_spec("numpy", "Einsum", *xs, subscripts=equation)
@@ -919,10 +928,10 @@ def _validate_tensordot_axes(axes, ndim1, ndim2):
 
 
 def tensordot(x1, x2, axes=2):
+    dtype = _promote(x1, x2)
     x1_t = x1 if tracing.is_symbolic(x1) else _as_eager_tensor(x1)
     x2_t = x2 if tracing.is_symbolic(x2) else _as_eager_tensor(x2)
     axes_a, axes_b = _validate_tensordot_axes(axes, x1_t.ndim, x2_t.ndim)
-    dtype = _promote(x1_t, x2_t)
     if tracing.any_symbolic(x1_t, x2_t):
         shape = tracing.keras_spec(
             "numpy", "Tensordot", x1_t, x2_t, axes=(axes_a, axes_b)
@@ -964,12 +973,12 @@ def tensordot(x1, x2, axes=2):
     ).astype(tracing.to_numpy_dtype(dtype))
 
 def dot(x1, x2):
+    dtype = _promote(x1, x2)
     x1_t = x1 if tracing.is_symbolic(x1) else _as_eager_tensor(x1)
     x2_t = x2 if tracing.is_symbolic(x2) else _as_eager_tensor(x2)
-    dtype = _promote(x1_t, x2_t)
     if tracing.any_symbolic(x1_t, x2_t):
         if x1_t.ndim == 0 or x2_t.ndim == 0:
-            return multiply(x1_t, x2_t)
+            return multiply(x1, x2)
         if x1_t.ndim == 2 and x2_t.ndim == 2:
             d1, d2 = x1_t.shape[1], x2_t.shape[0]
             if d1 is not None and d2 is not None and d1 != d2:
@@ -1031,8 +1040,11 @@ def split(x, indices_or_sections, axis=0):
     if tracing.is_symbolic(x):
         if np.ndim(indices_or_sections) == 0:
             sections = int(indices_or_sections)
-            specs = tracing.keras_spec(
-                "numpy", "Split", x, indices_or_sections=sections, axis=axis
+            specs = tracing.with_dtype(
+                tracing.keras_spec(
+                    "numpy", "Split", x, indices_or_sections=sections, axis=axis
+                ),
+                x.dtype,
             )
             ax = int(axis) % x.ndim
             if x.shape[ax] is not None:
@@ -1133,7 +1145,10 @@ def repeat(x, repeats, axis=None):
     if tracing.is_symbolic(x):
         # Keras shape inference only understands plain ints and lists.
         repeats = np.asarray(repeats).tolist()
-        spec = tracing.keras_spec("numpy", "Repeat", x, repeats=repeats, axis=axis)
+        spec = tracing.with_dtype(
+            tracing.keras_spec("numpy", "Repeat", x, repeats=repeats, axis=axis),
+            x.dtype,
+        )
         if axis is None:
             x, axis = reshape(x, (-1,)), 0
         axis = axis % x.ndim
@@ -1193,11 +1208,14 @@ def _trilu(x, k, upper):
         if x_t.ndim == 1:
             n = core.shape(x_t)[0]
             x_t = broadcast_to(expand_dims(x_t, 0), (n, n))
-        spec = tracing.keras_spec(
-            "numpy",
-            "Triu" if upper else "Tril",
-            x_t,
-            k=0 if tracing.is_symbolic(k) else int(k),
+        spec = tracing.with_dtype(
+            tracing.keras_spec(
+                "numpy",
+                "Triu" if upper else "Tril",
+                x_t,
+                k=0 if tracing.is_symbolic(k) else int(k),
+            ),
+            x_t.dtype,
         )
         k_in = tracing.as_int64_scalar(k)
         return tracing.emit("Trilu", [x_t, k_in], spec, upper=int(upper))
@@ -1691,14 +1709,15 @@ def divide_no_nan(x1, x2):
         safe_den = where(equal(x2_f, zero), tracing.constant(1, dt), x2_f)
         quot = divide(x1_f, safe_den)
         return where(equal(x2_f, zero), zeros_like(quot), quot)
-    x1_t = _as_eager_tensor(x1)
-    x2_t = _as_eager_tensor(x2)
-    dt = _promote(x1_t, x2_t, force_float=True)
-    a = np.asarray(x1_t, dtype=dt)
-    b = np.asarray(x2_t, dtype=dt)
+    dt = _promote(x1, x2, force_float=True)
+    w_dt = "float32" if dt == "bfloat16" else dt
+    a = np.asarray(_as_eager_tensor(x1), dtype=w_dt)
+    b = np.asarray(_as_eager_tensor(x2), dtype=w_dt)
     b_zero = b == 0
     safe_b = np.where(b_zero, np.ones_like(b), b)
-    return np.asarray(np.where(b_zero, 0, a / safe_b), dtype=dt)
+    return np.asarray(np.where(b_zero, 0, a / safe_b), dtype=w_dt).astype(
+        tracing.to_numpy_dtype(dt)
+    )
 
 
 def flip(x, axis=None):
@@ -2092,7 +2111,10 @@ def take_along_axis(x, indices, axis=None):
     x_t = x if tracing.is_symbolic(x) else _as_eager_tensor(x)
     idx_t = indices if tracing.is_symbolic(indices) else _as_eager_tensor(indices)
     if tracing.any_symbolic(x_t, idx_t):
-        spec = tracing.keras_spec("numpy", "TakeAlongAxis", x_t, idx_t, axis=axis)
+        spec = tracing.with_dtype(
+            tracing.keras_spec("numpy", "TakeAlongAxis", x_t, idx_t, axis=axis),
+            x_t.dtype,
+        )
         if axis is None:
             x_flat = reshape(x_t, (-1,))
             idx_flat = tracing.as_input(reshape(idx_t, (-1,)), "int64")
@@ -2150,12 +2172,13 @@ def isclose(x1, x2, rtol=1e-5, atol=1e-8, equal_nan=False):
         if equal_nan:
             res = logical_or(res, logical_and(isnan(a), isnan(b)))
         return res
+    dt = _promote(x1, x2, force_float=True)
+    w_dt = "float32" if dt == "bfloat16" else dt
     x1_t = _as_eager_tensor(x1)
     x2_t = _as_eager_tensor(x2)
-    dt = _promote(x1_t, x2_t, force_float=True)
     return np.isclose(
-        np.asarray(x1_t, dtype=dt),
-        np.asarray(x2_t, dtype=dt),
+        np.asarray(x1_t, dtype=w_dt),
+        np.asarray(x2_t, dtype=w_dt),
         rtol=rtol,
         atol=atol,
         equal_nan=equal_nan,
@@ -2732,9 +2755,9 @@ def arctan2(x1, x2):
         out = where(any_nan, tracing.constant(np.nan, w_dt), out)
         return out if w_dt == dt else core.cast(out, dt)
 
+    dt = _promote(x1, x2, force_float=True)
     y_arr = _as_eager_tensor(x1)
     x_arr = _as_eager_tensor(x2)
-    dt = _promote(y_arr, x_arr, force_float=True)
     w_dt = "float32" if dt in ("float16", "bfloat16") else dt
     return np.arctan2(
         np.asarray(y_arr, dtype=w_dt), np.asarray(x_arr, dtype=w_dt)
@@ -2809,8 +2832,11 @@ def diagonal(x, offset=0, axis1=0, axis2=1):
                 "`axis1` and `axis2` cannot be the same. "
                 f"Received: axis1={axis1}, axis2={axis2}"
             )
-        spec = tracing.keras_spec(
-            "numpy", "Diagonal", x, offset=offset, axis1=ax1, axis2=ax2
+        spec = tracing.with_dtype(
+            tracing.keras_spec(
+                "numpy", "Diagonal", x, offset=offset, axis1=ax1, axis2=ax2
+            ),
+            x.dtype,
         )
         y = moveaxis(x, (ax1, ax2), (-2, -1))
         sh = core.shape(y)
@@ -3169,9 +3195,9 @@ def logaddexp2(x1, x2):
 
 
 def cross(x1, x2, axisa=-1, axisb=-1, axisc=-1, axis=None):
+    dt = _promote(x1, x2)
     a0 = x1 if tracing.is_symbolic(x1) else _as_eager_tensor(x1)
     b0 = x2 if tracing.is_symbolic(x2) else _as_eager_tensor(x2)
-    dt = _promote(a0, b0)
     if axis is not None:
         axisa = axisb = axisc = axis
     if tracing.any_symbolic(a0, b0):
@@ -3217,9 +3243,9 @@ def cross(x1, x2, axisa=-1, axisb=-1, axisc=-1, axis=None):
 
 
 def kron(x1, x2):
+    dt = _promote(x1, x2)
     a0 = x1 if tracing.is_symbolic(x1) else _as_eager_tensor(x1)
     b0 = x2 if tracing.is_symbolic(x2) else _as_eager_tensor(x2)
-    dt = _promote(a0, b0)
     if tracing.any_symbolic(a0, b0):
         a = tracing.as_input(_as_symbolic_tensor(a0), dt)
         b = tracing.as_input(_as_symbolic_tensor(b0), dt)
@@ -3249,9 +3275,9 @@ def kron(x1, x2):
 
 
 def lcm(x1, x2):
+    dt = _promote(x1, x2)
     a0 = x1 if tracing.is_symbolic(x1) else _as_eager_tensor(x1)
     b0 = x2 if tracing.is_symbolic(x2) else _as_eager_tensor(x2)
-    dt = _promote(a0, b0)
     if "int" not in dt:
         raise TypeError(f"`lcm` requires integer inputs, got dtype {dt}.")
     if tracing.any_symbolic(a0, b0):
@@ -3294,9 +3320,9 @@ def isin(x1, x2, assume_unique=False, invert=False):
         )
         matched = any(eq, axis=-1)
         return logical_not(matched) if invert else matched
+    dt = _promote(x1, x2)
     a_np = _as_eager_tensor(x1)
     b_np = _as_eager_tensor(x2)
-    dt = _promote(a_np, b_np)
     w_dt = "float32" if dt == "bfloat16" else dt
     return np.isin(
         a_np.astype(w_dt, copy=False),
