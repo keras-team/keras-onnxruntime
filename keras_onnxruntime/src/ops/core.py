@@ -243,7 +243,8 @@ def slice_update(inputs, start_indices, updates):
         if upd.ndim != out.ndim:
             raise ValueError(
                 "`updates` must have the same rank as `inputs`. "
-                f"Received updates.shape={upd.shape} and inputs.shape={out.shape}."
+                f"Received updates.shape={upd.shape} and "
+                f"inputs.shape={out.shape}."
             )
         starts = (
             start_indices.tolist()
@@ -259,8 +260,8 @@ def slice_update(inputs, start_indices, updates):
         for ax, (s, in_d, u_d) in enumerate(zip(starts, out.shape, upd.shape)):
             if u_d > in_d:
                 raise ValueError(
-                    f"`updates` size ({u_d}) cannot exceed `inputs` size ({in_d}) "
-                    f"along axis {ax}."
+                    f"`updates` size ({u_d}) cannot exceed `inputs` size "
+                    f"({in_d}) along axis {ax}."
                 )
             s_val = int(s) + in_d if int(s) < 0 else int(s)
             s_clamped = (
@@ -284,7 +285,8 @@ def slice_update(inputs, start_indices, updates):
     if u_raw.ndim != x_t.ndim:
         raise ValueError(
             "`updates` must have the same rank as `inputs`. "
-            f"Received updates.shape={u_raw.shape} and inputs.shape={x_t.shape}."
+            f"Received updates.shape={u_raw.shape} and "
+            f"inputs.shape={x_t.shape}."
         )
     ndim = x_t.ndim
     for ax, (in_d, u_d) in enumerate(zip(x_t.shape, u_raw.shape)):
@@ -772,7 +774,8 @@ def unstack(x, num=None, axis=0):
         n = x.shape[ax] if num is None else int(num)
         if n is None:
             raise NotImplementedError(
-                "Symbolic `unstack` along an axis of unknown size requires `num`."
+                "Symbolic `unstack` along an axis of unknown size requires "
+                "`num`."
             )
         if n == 0:
             return []
@@ -1044,7 +1047,8 @@ def scan(f, init, xs=None, length=None, reverse=False, unroll=1):
             )
             return init_packed, stacked_empty
 
-        # Probe one step with placeholders to discover `y` structure, shapes, and dtypes.
+        # Probe one step with placeholders to discover `y` structure, shapes,
+        # and dtypes.
         carry_kt = tree.map_structure(
             lambda t: KerasTensor(t.shape, dtype=t.dtype), init_packed
         )
@@ -1073,7 +1077,8 @@ def scan(f, init, xs=None, length=None, reverse=False, unroll=1):
             else None
             for s in y_specs_flat
         ]
-        # If any `y` has dynamic inner dims, materialize runtime shape from a concrete step 0 probe.
+        # If any `y` has dynamic inner dims, materialize runtime shape from a
+        # concrete step 0 probe.
         if any(b is None for b in y_bufs):
             x0 = _pack_in([x[0] for x in xs_flat]) if xs_flat else None
             with StatelessScope(), tracing.tracing_scope():

@@ -18,7 +18,9 @@ _ORT_INSTALL_HINT = (
 
 
 def require_onnxruntime():
-    """Returns the imported `onnxruntime` module or raises an actionable error."""
+    """Returns the imported `onnxruntime` module or raises an actionable
+    error.
+    """
     if ort is None:
         raise ImportError(_ORT_INSTALL_HINT)
     return ort
@@ -50,7 +52,9 @@ def _device_stack():
 
 
 def current_device():
-    """Returns `(device_type, device_index)` for the innermost `device_scope`."""
+    """Returns `(device_type, device_index)` for the innermost
+    `device_scope`.
+    """
     stack = _device_stack()
     return stack[-1] if stack else None
 
@@ -309,7 +313,9 @@ def _cuda_tf32_flag():
 
 
 def effective_ort_providers(resolved_providers):
-    """Applies default session-level provider options (IEEE FP32 `use_tf32=0`)."""
+    """Applies default session-level provider options (IEEE FP32
+    `use_tf32=0`).
+    """
     tf32_val = _cuda_tf32_flag()
     effective = []
     for entry in resolved_providers:

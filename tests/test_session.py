@@ -1,4 +1,6 @@
-"""ONNX Runtime InferenceSession, zero-copy weights, bfloat16 I/O, Trainer, and make_generate_function."""
+"""ONNX Runtime InferenceSession, zero-copy weights, bfloat16 I/O, Trainer, and
+make_generate_function.
+"""
 
 import gc
 import os
@@ -52,7 +54,8 @@ def test_external_initializers_zero_copy_non_contiguous_and_readonly_weights():
     _, kept_ort_values = model._ort_session._external_buffers
     assert kept_ort_values[0].data_ptr() == dense.kernel._value.ctypes.data
 
-    # In-place mutation of Variable backing array is blocked so session cache cannot silently go stale.
+    # In-place mutation of Variable backing array is blocked so session cache
+    # cannot silently go stale.
     with pytest.raises(ValueError, match="read-only"):
         dense.kernel.value[...] = 0.0
 
@@ -66,7 +69,8 @@ def test_external_initializers_zero_copy_non_contiguous_and_readonly_weights():
         == dense.kernel._value.ctypes.data
     )
 
-    # Fortran-contiguous >= 1 KB constant is packed C-contiguously before OrtValue binding.
+    # Fortran-contiguous >= 1 KB constant is packed C-contiguously before
+    # OrtValue binding.
     non_contig = _uniform(48, 32).T
     assert not non_contig.flags.c_contiguous and non_contig.nbytes >= 1024
     inp = keras.Input((32,))
@@ -109,7 +113,8 @@ def test_over_2gb_protobuf_limit_model_predict():
 
 
 def test_bfloat16_ortvalue_session_io_and_mixed_bfloat16_predict_evaluate():
-    # Scalar `np.generic` inputs + raw InferenceSession `bfloat16` output inspection.
+    # Scalar `np.generic` inputs + raw InferenceSession `bfloat16` output
+    # inspection.
     x_ph = placeholder((None, 3), "float32")
     k_ph = placeholder((), "int32")
     p_ph = placeholder((), "bool")
@@ -279,8 +284,8 @@ def test_make_generate_function_caching_fallback_isolation_and_eviction():
         fn_va({"b": v}, 1.0, stops={2, 3}), [[11.0, 12.0]]
     )
 
-    # 3. Output skeleton releases ONNXKerasTensor nodes, unbuilt layers keep post-init
-    # weights, and double-assign ABA invalidates cached sessions.
+    # 3. Output skeleton releases ONNXKerasTensor nodes, unbuilt layers keep
+    # post-init weights, and double-assign ABA invalidates cached sessions.
     class Holder:
         def __init__(self):
             self.dense = keras.layers.Dense(2)

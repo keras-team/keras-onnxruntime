@@ -1,4 +1,6 @@
-"""Execution provider discovery, KERAS_ORT_PROVIDERS, keras.device, cache invalidation, and GPU execution."""
+"""Execution provider discovery, KERAS_ORT_PROVIDERS, keras.device, cache
+invalidation, and GPU execution.
+"""
 
 import threading
 
@@ -20,7 +22,8 @@ from keras_onnxruntime.src.compiler import run_session
 def test_provider_auto_discovery_priority_and_coreml_opt_in(monkeypatch):
     monkeypatch.delenv("KERAS_ORT_PROVIDERS", raising=False)
 
-    # TensorRT is skipped by default unless explicitly requested via KERAS_ORT_PROVIDERS.
+    # TensorRT is skipped by default unless explicitly requested via
+    # KERAS_ORT_PROVIDERS.
     assert resolve_providers(
         available_providers=[
             "TensorrtExecutionProvider",
@@ -33,7 +36,8 @@ def test_provider_auto_discovery_priority_and_coreml_opt_in(monkeypatch):
         available_providers=["DmlExecutionProvider", "CPUExecutionProvider"]
     ) == ["DmlExecutionProvider", "CPUExecutionProvider"]
 
-    # CoreML is bundled in macOS CPU wheels and downcasts FP32 Conv to FP16, so default stays CPU.
+    # CoreML is bundled in macOS CPU wheels and downcasts FP32 Conv to FP16, so
+    # default stays CPU.
     assert resolve_providers(
         available_providers=[
             "CoreMLExecutionProvider",
@@ -63,7 +67,8 @@ def test_keras_ort_providers_env_override_and_validation(monkeypatch):
 
     monkeypatch.setenv(
         "KERAS_ORT_PROVIDERS",
-        " TensorrtExecutionProvider , CUDAExecutionProvider , TensorrtExecutionProvider ",
+        " TensorrtExecutionProvider , CUDAExecutionProvider , "
+        "TensorrtExecutionProvider ",
     )
     assert resolve_providers(available_providers=avail) == [
         "TensorrtExecutionProvider",
@@ -77,7 +82,8 @@ def test_keras_ort_providers_env_override_and_validation(monkeypatch):
         "CPUExecutionProvider",
     ]
 
-    # Blank whitespace treats env var as unset; comma-only or unknown provider raises ValueError.
+    # Blank whitespace treats env var as unset; comma-only or unknown provider
+    # raises ValueError.
     monkeypatch.setenv("KERAS_ORT_PROVIDERS", "   ")
     assert resolve_providers(available_providers=["CPUExecutionProvider"]) == [
         "CPUExecutionProvider"
@@ -103,7 +109,8 @@ def test_device_scope_parsing_nesting_exception_and_thread_isolation(
         "CPUExecutionProvider",
     ]
 
-    # `keras.device` takes precedence over `KERAS_ORT_PROVIDERS` and unwinds on exit/exception.
+    # `keras.device` takes precedence over `KERAS_ORT_PROVIDERS` and unwinds on
+    # exit/exception.
     with keras.device("CPU:0") as dev_cpu:
         assert dev_cpu == "cpu:0"
         assert resolve_providers(available_providers=cuda_avail) == [
@@ -133,7 +140,8 @@ def test_device_scope_parsing_nesting_exception_and_thread_isolation(
         "CPUExecutionProvider",
     ]
 
-    # Generic `gpu:0` falls back across CUDA -> DML -> CoreML -> CPU (soft placement).
+    # Generic `gpu:0` falls back across CUDA -> DML -> CoreML -> CPU (soft
+    # placement).
     monkeypatch.delenv("KERAS_ORT_PROVIDERS", raising=False)
     assert resolve_providers(
         available_providers=["DmlExecutionProvider", "CPUExecutionProvider"]
@@ -171,7 +179,8 @@ def test_device_scope_parsing_nesting_exception_and_thread_isolation(
             ]
         ) == ["CPUExecutionProvider"]
 
-    # Explicit `cuda`, `coreml`, `dml`/`directml` select that EP or raise ValueError if unavailable.
+    # Explicit `cuda`, `coreml`, `dml`/`directml` select that EP or raise
+    # ValueError if unavailable.
     with keras.device("directml:2"):
         assert resolve_providers(
             available_providers=["DmlExecutionProvider", "CPUExecutionProvider"]
@@ -188,7 +197,8 @@ def test_device_scope_parsing_nesting_exception_and_thread_isolation(
         with pytest.raises(ValueError, match="CoreMLExecutionProvider"):
             resolve_providers(available_providers=["CPUExecutionProvider"])
 
-    # Invalid `device_name` values fail eagerly on `keras.device(bad)` (even before `__enter__()`).
+    # Invalid `device_name` values fail eagerly on `keras.device(bad)` (even
+    # before `__enter__()`).
     for bad in (
         123,
         "",
@@ -206,7 +216,8 @@ def test_device_scope_parsing_nesting_exception_and_thread_isolation(
         with pytest.raises(ValueError, match="Received: device_name="):
             keras.device(bad)
 
-    # Top-level `keras_onnxruntime.get_execution_providers()` works on CPU runners too.
+    # Top-level `keras_onnxruntime.get_execution_providers()` works on CPU
+    # runners too.
     monkeypatch.setenv("KERAS_ORT_PROVIDERS", "CPUExecutionProvider")
     assert keras_onnxruntime.get_execution_providers() == [
         "CPUExecutionProvider"
@@ -217,7 +228,8 @@ def test_device_scope_parsing_nesting_exception_and_thread_isolation(
             "CPUExecutionProvider"
         ]
 
-    # Thread isolation: entering `keras.device("cpu")` on main thread does not affect worker thread.
+    # Thread isolation: entering `keras.device("cpu")` on main thread does not
+    # affect worker thread.
     worker_seen = []
     with keras.device("cpu"):
         t = threading.Thread(
@@ -257,7 +269,8 @@ def test_explicit_providers_tf32_toggle_preload_lock_and_coreml_zero_batch(
             providers=["TensorrtExecutionProvider"], available_providers=avail
         )
 
-    # Valid `(name, options_dict)` 2-tuple normalizes option values to strings and appends CPU fallback.
+    # Valid `(name, options_dict)` 2-tuple normalizes option values to strings
+    # and appends CPU fallback.
     norm_tuple = resolve_providers(
         providers=[("CUDAExecutionProvider", {"device_id": 1})],
         available_providers=avail,
@@ -267,7 +280,8 @@ def test_explicit_providers_tf32_toggle_preload_lock_and_coreml_zero_batch(
         "CPUExecutionProvider",
     ]
 
-    # IEEE FP32 default (`use_tf32='0'`) vs `KERAS_ORT_ALLOW_TF32=1` opt-in & cache key separation.
+    # IEEE FP32 default (`use_tf32='0'`) vs `KERAS_ORT_ALLOW_TF32=1` opt-in &
+    # cache key separation.
     monkeypatch.delenv("KERAS_ORT_ALLOW_TF32", raising=False)
     assert effective_ort_providers(
         ["CUDAExecutionProvider", "CPUExecutionProvider"]
@@ -295,7 +309,8 @@ def test_explicit_providers_tf32_toggle_preload_lock_and_coreml_zero_batch(
     ) == [("CUDAExecutionProvider", {"use_tf32": "0"})]
     monkeypatch.delenv("KERAS_ORT_ALLOW_TF32", raising=False)
 
-    # Double-checked locking in `_maybe_preload_cuda_dlls`: second thread must wait until preload finishes.
+    # Double-checked locking in `_maybe_preload_cuda_dlls`: second thread must
+    # wait until preload finishes.
     entered = threading.Event()
     release = threading.Event()
     preload_done = [False]
@@ -328,7 +343,8 @@ def test_explicit_providers_tf32_toggle_preload_lock_and_coreml_zero_batch(
     t2.join(timeout=5.0)
     assert t2_saw_done == [True]
 
-    # Verify CoreML zero-batch fallback on both `build_session` AND raw `ort.InferenceSession`.
+    # Verify CoreML zero-batch fallback on both `build_session` AND raw
+    # `ort.InferenceSession`.
     x_ph = placeholder((None, 4), "float32")
     w = np.linspace(0.1, 1.0, 512, dtype="float32").reshape(4, 128)
     sess, names = build_session(
@@ -388,7 +404,8 @@ def test_trainer_and_compile_generate_cache_thread_and_exception_safety(
     _ = model.predict(x, verbose=0)
     assert model._ort_session is sess1
 
-    # Changing provider tag builds a distinct session, and switching back reuses `sess1`!
+    # Changing provider tag builds a distinct session, and switching back
+    # reuses `sess1`!
     active_state.tag = "ep_b"
     y2 = model.predict(x, verbose=0)
     sess2 = model._ort_session
@@ -399,7 +416,8 @@ def test_trainer_and_compile_generate_cache_thread_and_exception_safety(
     _ = model.predict(x, verbose=0)
     assert model._ort_session is sess1
 
-    # Nested dict/list/tuple/deque/bool-vs-int keys & custom PyTree nodes hash and isolate cleanly.
+    # Nested dict/list/tuple/deque/bool-vs-int keys & custom PyTree nodes hash
+    # and isolate cleanly.
     import collections
 
     from keras.src.tree import register_tree_node_class
@@ -483,7 +501,8 @@ def test_trainer_and_compile_generate_cache_thread_and_exception_safety(
         rtol=1e-6,
     )
 
-    # Exception safety: if `build_session` fails on a new provider tag, cached `sess1` remains intact!
+    # Exception safety: if `build_session` fails on a new provider tag, cached
+    # `sess1` remains intact!
     orig_build_session = build_session
 
     def failing_build(*args, **kwargs):
@@ -502,7 +521,8 @@ def test_trainer_and_compile_generate_cache_thread_and_exception_safety(
     active_state.tag = "ep_a"
     np.testing.assert_allclose(model.predict(x, verbose=0), y1, rtol=1e-6)
 
-    # Multi-threaded concurrency: threads with distinct provider tags execute on their own session!
+    # Multi-threaded concurrency: threads with distinct provider tags execute
+    # on their own session!
     seen_sessions = {}
     barrier = threading.Barrier(2)
 
@@ -555,7 +575,8 @@ def test_trainer_and_compile_generate_cache_thread_and_exception_safety(
         expected_tag = "thread_ep_1" if t_name == "T1" else "thread_ep_2"
         assert s_tag == expected_tag
 
-    # Also verify `make_generate_function` traces separately when provider key changes.
+    # Also verify `make_generate_function` traces separately when provider key
+    # changes.
     trace_count = [0]
 
     def gen_step(t):
@@ -591,8 +612,9 @@ def test_live_cuda_execution_provider_models_dtypes_and_device_scope(
         "CPUExecutionProvider",
     ]
 
-    # 1. FP32 model with >= 1 KB zero-copy external initializer runs on CUDAExecutionProvider,
-    #    switches to CPUExecutionProvider inside `with keras.device("cpu"):`, and returns to CUDA.
+    # 1. FP32 model with >= 1 KB zero-copy external initializer runs on
+    #    CUDAExecutionProvider, switches to CPUExecutionProvider inside
+    #    `with keras.device("cpu"):`, and returns to CUDA.
     inp = keras.Input((64,))
     dense = keras.layers.Dense(64, activation="gelu")
     model = keras.Model(inp, dense(inp))
@@ -655,7 +677,8 @@ def test_live_cuda_execution_provider_models_dtypes_and_device_scope(
     finally:
         keras.mixed_precision.set_dtype_policy(prev_policy)
 
-    # 3. `make_generate_function` compiled `while_loop` (`Loop` subgraph) on CUDA vs CPU.
+    # 3. `make_generate_function` compiled `while_loop` (`Loop` subgraph) on
+    #    CUDA vs CPU.
     def decode_loop(tokens):
         _, out_tokens = ops.while_loop(
             lambda step, _: step < 3,

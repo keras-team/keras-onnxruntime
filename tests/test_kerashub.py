@@ -70,7 +70,8 @@ def test_kerashub_bert_classifier_eager_predict_onnx_and_raw_strings():
         ),
     }
 
-    # Verify the traced ONNX graph itself passes full ONNX schema & shape validation.
+    # Verify the traced ONNX graph itself passes full ONNX schema & shape
+    # validation.
     sym_in = {k: placeholder((None, 8), v.dtype) for k, v in x_b2_s8.items()}
     sym_out = classifier(sym_in, training=False)
     onnx_model, _ = build_model(list(sym_in.values()), [sym_out])
@@ -81,7 +82,8 @@ def test_kerashub_bert_classifier_eager_predict_onnx_and_raw_strings():
     assert pred_logits.shape == (2, 3) and pred_logits.dtype == np.float32
     np.testing.assert_allclose(pred_logits, eager_logits, rtol=1e-5, atol=1e-5)
 
-    # Independent NumPy check of pooled [CLS] + classifier head on backbone output.
+    # Independent NumPy check of pooled [CLS] + classifier head on backbone
+    # output.
     bb_out = backbone.predict(x_b2_s8, verbose=0)
     seq_out = np.asarray(bb_out["sequence_output"])
     pool_w, pool_b = backbone.pooled_dense.get_weights()
@@ -89,8 +91,8 @@ def test_kerashub_bert_classifier_eager_predict_onnx_and_raw_strings():
     manual_logits = np.tanh(seq_out[:, 0, :] @ pool_w + pool_b) @ cls_w + cls_b
     np.testing.assert_allclose(pred_logits, manual_logits, rtol=1e-5, atol=1e-5)
 
-    # Padding-mask invariance: changing masked tail token IDs must not change logits,
-    # while changing an attended token ID must change logits.
+    # Padding-mask invariance: changing masked tail token IDs must not change
+    # logits, while changing an attended token ID must change logits.
     x_masked_changed = {**x_b2_s8, "token_ids": x_b2_s8["token_ids"].copy()}
     x_masked_changed["token_ids"][0, 6:] = [9, 10]
     x_masked_changed["token_ids"][1, 5:] = [5, 6, 7]
@@ -106,7 +108,8 @@ def test_kerashub_bert_classifier_eager_predict_onnx_and_raw_strings():
         classifier.predict(x_attended_changed, verbose=0), pred_logits
     )
 
-    # Session reuse across different batch sizes at seq_len=8, and re-trace at seq_len=11.
+    # Session reuse across different batch sizes at seq_len=8, and re-trace at
+    # seq_len=11.
     cached_session = classifier._ort_session
     x_b1_s8 = {k: v[:1] for k, v in x_b2_s8.items()}
     np.testing.assert_allclose(
@@ -129,7 +132,8 @@ def test_kerashub_bert_classifier_eager_predict_onnx_and_raw_strings():
         atol=1e-5,
     )
 
-    # End-to-end raw string inference with BertTokenizer + BertTextClassifierPreprocessor.
+    # End-to-end raw string inference with BertTokenizer +
+    # BertTextClassifierPreprocessor.
     tokenizer = keras_hub.models.BertTokenizer(vocabulary=vocab, lowercase=True)
     preprocessor = keras_hub.models.BertTextClassifierPreprocessor(
         tokenizer=tokenizer, sequence_length=10
@@ -191,7 +195,8 @@ def test_kerashub_gemma_and_gemma2_causal_lm_predict_and_generate():
     assert pred_logits.shape == (2, 7, vocab_size)
     np.testing.assert_allclose(pred_logits, eager_logits, rtol=1e-4, atol=1e-4)
 
-    # Strict causal mask invariance: changing tokens at t >= 4 cannot alter logits at t < 4.
+    # Strict causal mask invariance: changing tokens at t >= 4 cannot alter
+    # logits at t < 4.
     x_future_mut = {**x_in, "token_ids": x_in["token_ids"].copy()}
     x_future_mut["token_ids"][:, 4:] = 42
     pred_future_mut = np.asarray(gemma_lm.predict(x_future_mut, verbose=0))
@@ -200,7 +205,8 @@ def test_kerashub_gemma_and_gemma2_causal_lm_predict_and_generate():
     )
     assert not np.allclose(pred_future_mut[:, 4:, :], pred_logits[:, 4:, :])
 
-    # Autoregressive KV-cached `.generate()` must match step-by-step uncached `.predict()` argmax!
+    # Autoregressive KV-cached `.generate()` must match step-by-step uncached
+    # `.predict()` argmax!
     gemma_lm.compile(sampler="greedy")
     prompt = {
         "token_ids": np.array(
@@ -213,7 +219,8 @@ def test_kerashub_gemma_and_gemma2_causal_lm_predict_and_generate():
     generated = gemma_lm.generate(prompt, stop_token_ids=None)
     gen_ids = np.asarray(generated["token_ids"])
 
-    # Reference uncached greedy decoding using compiled `.predict()` at each step.
+    # Reference uncached greedy decoding using compiled `.predict()` at each
+    # step.
     ref_ids = prompt["token_ids"].copy()
     ref_mask = prompt["padding_mask"].copy()
     start_pos = int(np.min(np.sum(ref_mask, axis=-1)))
@@ -231,7 +238,8 @@ def test_kerashub_gemma_and_gemma2_causal_lm_predict_and_generate():
         ref_mask[:, pos] = 1
     np.testing.assert_array_equal(gen_ids, ref_ids)
 
-    # Gemma 2 features: sliding-window attention + attention & final logit soft-caps + post-norms.
+    # Gemma 2 features: sliding-window attention + attention & final logit
+    # soft-caps + post-norms.
     keras.utils.set_random_seed(203)
     gemma2_bb = keras_hub.models.GemmaBackbone(
         vocabulary_size=vocab_size,
@@ -297,18 +305,30 @@ gemma_lm.compile(sampler="greedy")
 gemma_lm.save_weights(os.path.join(wdir, "gemma.weights.h5"))
 
 b_in = {
-    "token_ids": np.array([[2, 5, 11, 19, 3, 0, 0], [2, 8, 14, 22, 31, 3, 0]], dtype="int32"),
-    "segment_ids": np.array([[0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 1, 1, 1, 0]], dtype="int32"),
-    "padding_mask": np.array([[1, 1, 1, 1, 1, 0, 0], [1, 1, 1, 1, 1, 1, 0]], dtype="int32"),
+    "token_ids": np.array(
+        [[2, 5, 11, 19, 3, 0, 0], [2, 8, 14, 22, 31, 3, 0]], dtype="int32"
+    ),
+    "segment_ids": np.array(
+        [[0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 1, 1, 1, 0]], dtype="int32"
+    ),
+    "padding_mask": np.array(
+        [[1, 1, 1, 1, 1, 0, 0], [1, 1, 1, 1, 1, 1, 0]], dtype="int32"
+    ),
 }
 g_in = {
-    "token_ids": np.array([[2, 7, 13, 0, 0, 0], [2, 4, 9, 15, 0, 0]], dtype="int32"),
-    "padding_mask": np.array([[1, 1, 1, 0, 0, 0], [1, 1, 1, 1, 0, 0]], dtype="int32"),
+    "token_ids": np.array(
+        [[2, 7, 13, 0, 0, 0], [2, 4, 9, 15, 0, 0]], dtype="int32"
+    ),
+    "padding_mask": np.array(
+        [[1, 1, 1, 0, 0, 0], [1, 1, 1, 1, 0, 0]], dtype="int32"
+    ),
 }
 out = {
     "bert_logits": np.asarray(bert_clf.predict(b_in, verbose=0)).tolist(),
     "gemma_logits": np.asarray(gemma_lm.predict(g_in, verbose=0)).tolist(),
-    "gemma_gen": np.asarray(gemma_lm.generate(g_in, stop_token_ids=[1])["token_ids"]).tolist(),
+    "gemma_gen": np.asarray(
+        gemma_lm.generate(g_in, stop_token_ids=[1])["token_ids"]
+    ).tolist(),
 }
 with open(os.path.join(wdir, "jax_out.json"), "w") as f:
     json.dump(out, f)
@@ -430,7 +450,8 @@ def test_kerashub_pluggable_backend_generate_hook_autodiscovery():
 def test_kerashub_vit_score_perplexity_and_sd3_fp16_generate_parity():
     keras.utils.set_random_seed(606)
 
-    # 1. ViTImageClassifier exercises constant [CLS] token tiled by dynamic batch size.
+    # 1. ViTImageClassifier exercises constant [CLS] token tiled by dynamic
+    # batch size.
     vit_bb = keras_hub.models.ViTBackbone(
         image_shape=(16, 16, 3),
         patch_size=4,
@@ -448,7 +469,8 @@ def test_kerashub_vit_score_perplexity_and_sd3_fp16_generate_parity():
     vit_eager = np.asarray(vit_clf(imgs, training=False))
     np.testing.assert_allclose(vit_pred, vit_eager, rtol=1e-4, atol=1e-4)
 
-    # 2. CausalLM.score() and Perplexity metric exercise sparse_categorical_crossentropy.
+    # 2. CausalLM.score() and Perplexity metric exercise
+    # sparse_categorical_crossentropy.
     gemma_bb = keras_hub.models.GemmaBackbone(
         vocabulary_size=32,
         num_layers=1,
@@ -481,14 +503,11 @@ def test_kerashub_vit_score_perplexity_and_sd3_fp16_generate_parity():
     perp.update_state(toks, logits)
     assert np.isfinite(float(perp.result()))
 
-    # 3. Issue #20: StableDiffusion3TextToImage float16 compiled vs eager generate() parity.
+    # 3. Issue #20: StableDiffusion3TextToImage float16 compiled vs eager
+    # generate() parity.
+    from keras_hub.models import StableDiffusion3Backbone
+    from keras_hub.models import StableDiffusion3TextToImage
     from keras_hub.src.models.clip.clip_text_encoder import CLIPTextEncoder
-    from keras_hub.src.models.stable_diffusion_3.stable_diffusion_3_backbone import (
-        StableDiffusion3Backbone,
-    )
-    from keras_hub.src.models.stable_diffusion_3.stable_diffusion_3_text_to_image import (
-        StableDiffusion3TextToImage,
-    )
     from keras_hub.src.models.vae.vae_backbone import VAEBackbone
 
     sd3_bb = StableDiffusion3Backbone(

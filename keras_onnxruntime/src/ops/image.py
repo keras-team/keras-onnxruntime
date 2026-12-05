@@ -705,7 +705,8 @@ def _resize_symbolic(
             coordinate_transformation_mode="half_pixel",
         )
     else:
-        # Separable bicubic / Lanczos3 / Lanczos5 / antialias / float64 resampling along H then W.
+        # Separable bicubic / Lanczos3 / Lanczos5 / antialias / float64
+        # resampling along H then W.
         cur = x_f
         h_in, w_in = cur.shape[2], cur.shape[3]
         if h_in != target_h:
@@ -947,7 +948,8 @@ def map_coordinates(
     if coord_t.shape[0] is not None and coord_t.shape[0] != len(in_t.shape):
         raise ValueError(
             "First dim of `coordinates` must be the same as the rank of "
-            f"`inputs`. Received inputs {in_t.shape} and coordinates {coord_t.shape}"
+            f"`inputs`. Received inputs {in_t.shape} and coordinates "
+            f"{coord_t.shape}"
         )
 
     orig_dt = standardize_dtype(in_t.dtype)
@@ -1320,7 +1322,8 @@ def affine_transform(
             warped = numpy_ops.round(warped)
         return warped if comp_dt == orig_dt else core.cast(warped, orig_dt)
 
-    # Eager path matching keras/src/backend/numpy/ops/image.py:593-662 (including c0, c1 channel terms).
+    # Eager path matching keras/src/backend/numpy/ops/image.py:593-662
+    # (including c0, c1 channel terms).
     np_comp = np.float64 if orig_dt == "float64" else np.float32
     imgs = np.asarray(img_t, dtype=np_comp)
     tr = np.array(tr_t, dtype=np_comp, copy=True)
@@ -1381,7 +1384,9 @@ def affine_transform(
 
 
 def _solve_8x8_symbolic(mat_b88, rhs_b81, comp_dt):
-    """Batched 8x8 Gauss-Jordan linear solver with partial pivoting in pure ONNX ops."""
+    """Batched 8x8 Gauss-Jordan linear solver with partial pivoting in pure
+    ONNX ops.
+    """
     aug = numpy_ops.concatenate([mat_b88, rhs_b81], axis=-1)
     eps = tracing.constant(1e-12, comp_dt)
     row_idx = tracing.constant(
@@ -2014,7 +2019,8 @@ def scale_and_translate(
             n_out = out_sh[d]
             if n_out is None:
                 raise ValueError(
-                    "`output_shape` along `spatial_dims` must be statically known."
+                    "`output_shape` along `spatial_dims` must be statically "
+                    "known."
                 )
             sc_i = scale[i]
             tr_i = translation[i]

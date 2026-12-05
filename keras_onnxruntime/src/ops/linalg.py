@@ -230,7 +230,8 @@ def slogdet(x):
         m_dim, n_dim = x.shape[-2], x.shape[-1]
         if m_dim is not None and n_dim is not None and m_dim != n_dim:
             raise ValueError(
-                f"Last 2 dimensions of `slogdet` input must be square, got {x.shape}."
+                "Last 2 dimensions of `slogdet` input must be square, got "
+                f"{x.shape}."
             )
         out_dt = numpy_ops._promote(x, force_float=True)
         comp_dt = "float64" if out_dt == "float64" else "float32"
@@ -244,7 +245,8 @@ def slogdet(x):
         if n_static is None:
             if comp_dt != "float32":
                 raise NotImplementedError(
-                    "Symbolic `slogdet` with dynamic matrix dimension requires float32."
+                    "Symbolic `slogdet` with dynamic matrix dimension "
+                    "requires float32."
                 )
             d_val = tracing.emit(
                 "Det",

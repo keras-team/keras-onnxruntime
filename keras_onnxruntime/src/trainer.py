@@ -205,7 +205,8 @@ class Trainer(BaseTrainer):
                 self._ort_cache_key = sig_key
         if bundle is None:
             bundle = self._build_ort_bundle(x, arrays, resolved_providers)
-            # Re-read signature after tracing: building an unbuilt model creates weights.
+            # Re-read signature after tracing: building an unbuilt model
+            # creates weights.
             post_key = self._ort_signature(
                 x, arrays, providers_key=providers_key
             )

@@ -284,15 +284,15 @@ or add the test to a skip list, and do not add a copy here.
 
 ## Formatting the code
 
-The code is linted with [Ruff](https://docs.astral.sh/ruff/), including import
-sorting, run through `pre-commit`. The first time you are setting up the repo,
-please run `pre-commit install`. Note that this needs to be done only once at
-the beginning.
+The code is formatted and linted with [Ruff](https://docs.astral.sh/ruff/), run
+through `pre-commit`. The first time you are setting up the repo, please run
+`pre-commit install`. Note that this needs to be done only once at the
+beginning.
 
 Now, whenever you run `git commit -m "<message>"`, the code is automatically
-linted and fixable errors are fixed. If there's any error, the commit will not
-go through. Please fix the error (most of the times, the error is fixed
-automatically by the linter) and re-run the following:
+formatted and linted. If there's any error, the commit will not go through.
+Please fix the error (most of the times, the error is fixed automatically by the
+formatter/linter) and re-run the following:
 
 ```
 git add .

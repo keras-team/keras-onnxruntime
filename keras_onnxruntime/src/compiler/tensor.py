@@ -70,7 +70,9 @@ class SubgraphSpec:
 
 
 def collect_subgraph_outer_deps(*subgraphs):
-    """Returns symbolic tensors from enclosing scopes referenced by `subgraphs`."""
+    """Returns symbolic tensors from enclosing scopes referenced by
+    `subgraphs`.
+    """
     deps = []
     seen_dep_ids = set()
     for sg in subgraphs:
@@ -242,7 +244,9 @@ class _SymBoolMask2DPlus:
 
 
 def _getitem_symbolic(x, key):
-    """Lowers Python indexing (`int`, `slice`, `...`, `None`, fancy, bool) to ONNX ops."""
+    """Lowers Python indexing (`int`, `slice`, `...`, `None`, fancy, bool) to
+    ONNX ops.
+    """
     import builtins
 
     if not is_symbolic(key) and hasattr(key, "numpy"):
@@ -393,7 +397,8 @@ def _getitem_symbolic(x, key):
     else:
         parsed = parsed + [full_slice] * (x.ndim - consumed)
 
-    # Fast path: basic slicing + 0-D scalar gathers + newaxis (zero extra nodes).
+    # Fast path: basic slicing + 0-D scalar gathers + newaxis (zero extra
+    # nodes).
     if not has_fancy_or_bool:
         items = [v for _, v in parsed]
         if not has_symbolic_scalar:
@@ -1348,7 +1353,8 @@ def emit_scatter_nd(data, indices, updates, spec, reduction="none"):
     ONNX Runtime's CUDA `ScatterND` kernel only implements atomic reductions
     (`add`/`max`/`min`/`mul`) for `float16` and `float32`. On CUDA EP:
     - Integer (`int8`..`uint64`) and `float64` reductions lower to native
-      `ScatterElements(axis=0)` (zero `float32` precision loss or `INT_MAX` overflow).
+      `ScatterElements(axis=0)` (zero `float32` precision loss or `INT_MAX`
+      overflow).
     - `bfloat16` routes losslessly through `float32` `ScatterND`.
     """
     dt = standardize_dtype(spec.dtype)

@@ -655,7 +655,8 @@ def irfft(x, fft_length=None):
                     tracing.ONNXKerasTensor(p_shape, comp_dt),
                     mode="constant",
                 )
-            # Enforce real-valued Hermitian DC (and even-N Nyquist) bins matching np.fft.irfft.
+            # Enforce real-valued Hermitian DC (and even-N Nyquist) bins
+            # matching np.fft.irfft.
             idx_t = tracing.emit(
                 "Range",
                 [
@@ -679,8 +680,8 @@ def irfft(x, fft_length=None):
         elif in_bins is not None:
             if in_bins < 2:
                 raise ValueError(
-                    "Invalid input shape for `irfft`: last axis must have size >= 2 "
-                    f"when `fft_length` is None, got {r.shape}."
+                    "Invalid input shape for `irfft`: last axis must have "
+                    f"size >= 2 when `fft_length` is None, got {r.shape}."
                 )
             n_val = 2 * (in_bins - 1)
             idx_t = np.arange(in_bins, dtype="int64")
@@ -1187,7 +1188,8 @@ def logdet(x):
 def gammainc(x1, x2):
     if tracing.any_symbolic(x1, x2):
         raise NotImplementedError(
-            "Symbolic `gammainc` is not implemented for the onnxruntime backend."
+            "Symbolic `gammainc` is not implemented for the onnxruntime "
+            "backend."
         )
     dt = numpy_ops._promote(x1, x2, force_float=True)
     a1 = core.convert_to_tensor(x1)

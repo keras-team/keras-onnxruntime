@@ -23,7 +23,9 @@ def _is_symbolic_like(x):
 
 
 class _TensorOpsMixin:
-    """Shared Python operator delegation to `keras_onnxruntime.src.ops.numpy`."""
+    """Shared Python operator delegation to
+    `keras_onnxruntime.src.ops.numpy`.
+    """
 
     # The op modules import tensor types, so load them lazily.
     def _numpy_ops(self):
@@ -194,7 +196,9 @@ def _unpickle_onnx_tensor(data):
 
 
 class ONNXTensor(_TensorOpsMixin):
-    """Immutable eager backend tensor wrapping a NumPy array (non-`np.ndarray`)."""
+    """Immutable eager backend tensor wrapping a NumPy array
+    (non-`np.ndarray`).
+    """
 
     __slots__ = ("_data",)
     __hash__ = None
@@ -326,7 +330,8 @@ class ONNXTensor(_TensorOpsMixin):
     def __setitem__(self, key, value):
         del key, value
         raise ValueError(
-            "Assignment destination is read-only; `ONNXTensor` objects are immutable."
+            "Assignment destination is read-only; `ONNXTensor` objects are "
+            "immutable."
         )
 
     def __bool__(self):
@@ -485,7 +490,9 @@ def wrap_eager_arrays(value):
 
 
 def wrap_module_eager_outputs(module, *, exclude=()):
-    """Ensures every public function defined in `module` returns `ONNXTensor`s eagerly."""
+    """Ensures every public function defined in `module` returns `ONNXTensor`s
+    eagerly.
+    """
     excluded = set(exclude)
     for name, fn in list(vars(module).items()):
         if (

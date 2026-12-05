@@ -27,7 +27,9 @@ def _operand_dtype(x):
 
 
 def _promote(*xs, force_float=False, int64_to_floatx=False):
-    """Keras promotion respecting `x64_mode` while keeping internal ONNX 64-bit shape tensors."""
+    """Keras promotion respecting `x64_mode` while keeping internal ONNX 64-bit
+    shape tensors.
+    """
     del int64_to_floatx
     if force_float and len(xs) == 1 and hasattr(xs[0], "dtype"):
         dt = dtypes.promote_to_float_dtype(xs[0].dtype)
@@ -812,7 +814,8 @@ def broadcast_to(x, shape):
             if d is None:
                 if i < offset:
                     raise ValueError(
-                        f"Cannot infer `None` leading broadcast dimension in {dims}."
+                        "Cannot infer `None` leading broadcast dimension in "
+                        f"{dims}."
                     )
                 if x_runtime_shape is None:
                     x_runtime_shape = core.shape(x_t)
@@ -933,7 +936,9 @@ def squeeze(x, axis=None):
 
 
 def _canonicalize_einsum_equation(subscripts):
-    """Materializes implicit `->` outputs and remaps labels to lowercase `a..z`."""
+    """Materializes implicit `->` outputs and remaps labels to lowercase
+    `a..z`.
+    """
     cleaned = subscripts.replace(" ", "")
     if cleaned.count("->") > 1:
         raise ValueError(f"Invalid einsum subscripts: `{subscripts}`.")
@@ -1095,7 +1100,8 @@ def dot(x1, x2):
             d1, d2 = x1_t.shape[1], x2_t.shape[0]
             if d1 is not None and d2 is not None and d1 != d2:
                 raise ValueError(
-                    f"Incompatible shapes for `dot`: {x1_t.shape} and {x2_t.shape}."
+                    f"Incompatible shapes for `dot`: {x1_t.shape} and "
+                    f"{x2_t.shape}."
                 )
             spec = tracing.ONNXKerasTensor(
                 (x1_t.shape[0], x2_t.shape[1]), dtype
@@ -1109,7 +1115,8 @@ def dot(x1, x2):
             d1, d2 = x1_t.shape[-1], x2_t.shape[0]
             if d1 is not None and d2 is not None and d1 != d2:
                 raise ValueError(
-                    f"Incompatible shapes for `dot`: {x1_t.shape} and {x2_t.shape}."
+                    f"Incompatible shapes for `dot`: {x1_t.shape} and "
+                    f"{x2_t.shape}."
                 )
             return tensordot(x1_t, x2_t, axes=1)
         return tensordot(x1_t, x2_t, axes=([-1], [-2]))
@@ -1125,7 +1132,9 @@ def _as_tensors(xs):
 
 
 def _common_dtype(xs):
-    """Dtype to join `xs` in: unchanged if they agree, else 64-bit-preserving promotion."""
+    """Dtype to join `xs` in: unchanged if they agree, else 64-bit-preserving
+    promotion.
+    """
     return _promote(*xs)
 
 
@@ -1605,7 +1614,8 @@ def pad(x, pad_width, mode="constant", constant_values=None):
                 if n_static is not None:
                     if n_static == 0:
                         raise ValueError(
-                            f"can't extend empty axis {ax} using modes other than 'constant' or 'empty'"
+                            f"can't extend empty axis {ax} using modes other "
+                            "than 'constant' or 'empty'"
                         )
                     t = np.arange(-b, n_static + a, dtype="int64")
                     u = np.mod(t, 2 * n_static)
@@ -2273,7 +2283,8 @@ def bitwise_right_shift(x, y):
                 direction="RIGHT",
             )
             return shifted if shift_dt == dt else core.cast(shifted, dt)
-        # Arithmetic right shift for signed integers equals floor_divide(a, 2**b).
+        # Arithmetic right shift for signed integers equals
+        # floor_divide(a, 2**b).
         w_dt = "int64" if dt in ("int32", "int64") else "int32"
         denom = power(tracing.constant(2, w_dt), tracing.as_input(b, w_dt))
         return core.cast(floor_divide(tracing.as_input(a, w_dt), denom), dt)
@@ -3335,11 +3346,13 @@ def average(x, axis=None, weights=None):
         if wt_w.ndim != x_w.ndim:
             if axis is None:
                 raise TypeError(
-                    "Axis must be specified when shapes of `x` and `weights` differ."
+                    "Axis must be specified when shapes of `x` and `weights` "
+                    "differ."
                 )
             if wt_w.ndim != 1:
                 raise ValueError(
-                    "1D weights expected when shapes of `x` and `weights` differ."
+                    "1D weights expected when shapes of `x` and `weights` "
+                    "differ."
                 )
             ax = canonicalize_axis(int(axis), x_w.ndim)
             wt_w = reshape(wt_w, (1,) * ax + (-1,) + (1,) * (x_w.ndim - ax - 1))
@@ -3599,7 +3612,8 @@ def ldexp(x1, x2):
         zero = tracing.constant(0.0, w_dt)
         two = tracing.constant(2.0, w_dt)
         # Split exponent into three parts so `2**e` never overflows/underflows
-        # float32 prematurely when `e` is in [-300, 300] (e.g. `1e30 * 2**-200`).
+        # float32 prematurely when `e` is in [-300, 300] (e.g.
+        # `1e30 * 2**-200`).
         e_clamped = clip(e, -450, 450)
         e1 = floor_divide(e_clamped, tracing.constant(3, "int64"))
         rem = subtract(e_clamped, e1)
@@ -3655,7 +3669,8 @@ def nextafter(x1, x2):
         moved = where(
             logical_and(equal(moved, zero), less(a, zero)), neg_zero, moved
         )
-        # Stepping inward from +-inf lands on +-f_max rather than inf - inf = NaN.
+        # Stepping inward from +-inf lands on +-f_max rather than
+        # inf - inf = NaN.
         moved = where(
             logical_and(isposinf(a), less(b, a)),
             tracing.constant(f_max, w_dt),
@@ -3991,7 +4006,8 @@ def select(condlist, choicelist, default=0):
     choices = list(choicelist)
     if len(conds) != len(choices) or not conds:
         raise ValueError(
-            "`condlist` and `choicelist` must be non-empty lists of equal length."
+            "`condlist` and `choicelist` must be non-empty lists of equal "
+            "length."
         )
     dt = _promote(*choices, default)
     if tracing.any_symbolic(conds, choices, default):
@@ -4480,7 +4496,9 @@ _SYMBOLIC_VIEW_FLOAT_DTYPES = ("float16", "bfloat16", "float32")
 
 
 def _float_to_uint_bits(x, dt):
-    """IEEE-754 float -> same-width unsigned integer tensor (`uint16`/`uint32`)."""
+    """IEEE-754 float -> same-width unsigned integer tensor
+    (`uint16`/`uint32`).
+    """
     if dt == "float32":
         u_dt, exp_bias, mant_bits, exp_mask = "uint32", 127, 23, 0xFF
         min_norm = np.float32(np.ldexp(1.0, -126))
@@ -4566,7 +4584,9 @@ def _float_to_uint_bits(x, dt):
 
 
 def _uint_bits_to_float(u, dt):
-    """Same-width unsigned integer tensor -> IEEE-754 float (`float16`/`bfloat16`/`float32`)."""
+    """Same-width unsigned integer tensor -> IEEE-754 float
+    (`float16`/`bfloat16`/`float32`).
+    """
     if dt == "float32":
         exp_bias, mant_bits, exp_mask, sign_bit = 127, 23, 0xFF, 0x80000000
         sub_mul = float(np.ldexp(1.0, -149))

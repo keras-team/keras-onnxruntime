@@ -27,7 +27,8 @@ _EXTERNALIZE_MIN_BYTES = 1024
 
 
 def _sorted_nodes(outputs, min_uid=0):
-    """Nodes with `uid >= min_uid` reachable from `outputs` in topological order.
+    """Nodes with `uid >= min_uid` reachable from `outputs` in topological
+    order.
 
     Iterative, since a deep model would overflow a recursive walk.
     """

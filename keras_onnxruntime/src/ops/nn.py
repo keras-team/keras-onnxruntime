@@ -556,7 +556,9 @@ def _same_pads_static(in_spatial, k_spatial, strides, dilations):
 
 
 def _pad_dynamic_same(x_nc, k_spatial, strides, dilations, constant_value=None):
-    """Pads `x_nc` `(B, C, *spatial)` symbolically for clamped `padding='same'`."""
+    """Pads `x_nc` `(B, C, *spatial)` symbolically for clamped
+    `padding='same'`.
+    """
     dims = tracing.emit_shape(x_nc)
     zero_1d = tracing.constant([0], "int64")
     two_1d = tracing.constant([2], "int64")
@@ -914,7 +916,8 @@ def conv_transpose(
         for op, st in zip(out_pad_t, strides_t):
             if op < 0 or op >= st:
                 raise ValueError(
-                    "`output_padding` must satisfy `0 <= output_padding < stride`, "
+                    "`output_padding` must satisfy "
+                    "`0 <= output_padding < stride`, "
                     f"got output_padding={out_pad_t} and strides={strides_t}."
                 )
     if any(d is None for d in k_t.shape):
@@ -941,7 +944,8 @@ def conv_transpose(
     _validate_non_empty_spatial(in_sp, out_sp, "conv_transpose")
 
     out_dtype = numpy_ops._promote(x_t, k_t)
-    # Keras kernel: (*spatial, C_out, C_in) -> ONNX ConvTranspose: (C_in, C_out, *spatial)
+    # Keras kernel: (*spatial, C_out, C_in) -> ONNX ConvTranspose:
+    # (C_in, C_out, *spatial)
     w_perm = (k_t.ndim - 1, k_t.ndim - 2, *range(n_spatial))
     jax_pads = compute_conv_transpose_padding_args_for_jax(
         x_t.shape, k_t.shape, strides_t, padding, out_pad_t, dilations_t
@@ -2118,7 +2122,8 @@ def _adaptive_pool_nd(inputs, output_size, mode, data_format):
     spatial_rank = len(t.shape) - 2
     if spatial_rank not in (1, 2, 3):
         raise ValueError(
-            f"Adaptive pooling supports 1D/2D/3D inputs, got rank {len(t.shape)}."
+            "Adaptive pooling supports 1D/2D/3D inputs, got rank "
+            f"{len(t.shape)}."
         )
     out_sizes = standardize_tuple(output_size, spatial_rank, "output_size")
     if data_format == "channels_first":
@@ -2132,7 +2137,8 @@ def _adaptive_pool_nd(inputs, output_size, mode, data_format):
 
     for ax_idx, out_k in enumerate(out_sizes):
         in_k = cur.shape[1 + ax_idx]
-        # Move target spatial axis `1 + ax_idx` just before channels (`spatial_rank`)
+        # Move target spatial axis `1 + ax_idx` just before channels
+        # (`spatial_rank`)
         other_sp = [1 + i for i in range(spatial_rank) if i != ax_idx]
         perm = [0, *other_sp, 1 + ax_idx, spatial_rank + 1]
         if perm != list(range(spatial_rank + 2)):
@@ -2458,5 +2464,6 @@ def ctc_decode(
             mask_index=mask_index,
         )
     raise ValueError(
-        f"Invalid strategy {strategy}. Supported values are 'greedy' and 'beam_search'."
+        f"Invalid strategy {strategy}. Supported values are 'greedy' and "
+        "'beam_search'."
     )

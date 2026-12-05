@@ -1,4 +1,6 @@
-"""ONNX compiler, IR topology, opset-18 dtype guardrails, and Loop/If subgraphs."""
+"""ONNX compiler, IR topology, opset-18 dtype guardrails, and Loop/If
+subgraphs.
+"""
 
 import ml_dtypes
 import numpy as np
@@ -127,7 +129,9 @@ DTYPE_GUARDRAIL_OPS = {
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("name", DTYPE_GUARDRAIL_OPS)
 def test_opset18_dtype_guardrail_never_leaks_to_runtime_error(name, dtype):
-    """Unsupported dtypes raise `NotImplementedError` during tracing, never ORT `Fail`."""
+    """Unsupported dtypes raise `NotImplementedError` during tracing, never ORT
+    `Fail`.
+    """
     fn = DTYPE_GUARDRAIL_OPS[name]
     raw = np.arange(9).reshape(3, 3) % 3
     a = raw.astype(ml_dtypes.bfloat16 if dtype == "bfloat16" else dtype)
@@ -210,7 +214,9 @@ def test_unsupported_traced_dtypes_and_arguments_name_op_and_dtype():
 
 
 def test_pad_accepts_symbolic_pad_width():
-    """A pad amount computed from a run-time shape feeds the ONNX `Pad` input."""
+    """A pad amount computed from a run-time shape feeds the ONNX `Pad`
+    input.
+    """
     x = placeholder((None, 3), "float32")
     ids = placeholder((None,), "int32")
     fixed = np.arange(6, dtype="float32").reshape(2, 3)
@@ -306,7 +312,8 @@ def test_symbolic_loop_and_if_subgraphs_outer_capture_and_shape_relaxation():
     max_it_ph = placeholder((), "int32")
     pred_ph = placeholder((), "bool")
 
-    # >= 1 KB outer weight captured inside Loop body tests root external initializer sharing.
+    # >= 1 KB outer weight captured inside Loop body tests root external
+    # initializer sharing.
     w_outer = np.linspace(0.1, 0.9, 512, dtype="float32").reshape(4, 128)
     proj_outer = ops.matmul(x_ph, w_outer)[:, :4]
 
@@ -784,7 +791,8 @@ def test_secondary_ops_dynamic_tile_cumprod_cross_entropy_and_fp16_parity():
                 got, np.asarray(exp), rtol=1e-4, atol=1e-4
             )
 
-    # Constant [CLS] weight tiled by dynamic batch dimension + scalar symbolic repeat.
+    # Constant [CLS] weight tiled by dynamic batch dimension + scalar symbolic
+    # repeat.
     cls_tok = np.array([[[0.25, -0.5, 0.75, 1.25]]], "float32")
     x_ph = placeholder((None, 2, 4), "float32")
     rep_ph = placeholder((), "int32")
@@ -850,8 +858,9 @@ def test_secondary_ops_dynamic_tile_cumprod_cross_entropy_and_fp16_parity():
     with pytest.raises(ValueError, match="Flash attention"):
         ops.dot_product_attention(q4, q4, q4, flash_attention=True)
 
-    # Issue #20: float16 contractions accumulate in float32 on both eager and ONNX paths
-    # (in raw float16 accumulation, 2048.0 + 0.5 rounds back to 2048.0 on every step -> 2048.0 != 2560.0).
+    # Issue #20: float16 contractions accumulate in float32 on both eager and
+    # ONNX paths (in raw float16 accumulation, 2048.0 + 0.5 rounds back to
+    # 2048.0 on every step -> 2048.0 != 2560.0).
     m1 = np.empty((2, 1025), dtype="float16")
     m1[:, 0] = np.float16(2048.0)
     m1[:, 1:] = np.float16(0.5)
@@ -1431,7 +1440,8 @@ def test_pr_d_nn_core_and_random_ops_eager_and_traced():
         (t_out,), _ = run_traced(ho_fn, xs_seq)
         np.testing.assert_allclose(t_out, e_out, rtol=1e-5, atol=1e-5)
 
-    # 3. Random ops: shuffle, gamma, beta, binomial (eager & traced shapes/bounds/dtypes).
+    # 3. Random ops: shuffle, gamma, beta, binomial (eager & traced
+    # shapes/bounds/dtypes).
     arr_shuf = np.arange(12, dtype="float32").reshape(4, 3)
     e_shuf = np.asarray(keras.random.shuffle(arr_shuf, axis=0, seed=7))
     (t_shuf,), _ = run_traced(
@@ -1542,7 +1552,8 @@ def test_pr_d_review_regressions(monkeypatch):
     np.testing.assert_array_equal(hc0, exp_hc0)
     np.testing.assert_allclose(he0, exp_he0, rtol=1e-5, atol=1e-5)
 
-    # 4. Symbolic ops.view rejects unsupported float64 cleanly instead of mis-encoding.
+    # 4. Symbolic ops.view rejects unsupported float64 cleanly instead of
+    # mis-encoding.
     with pytest.raises(NotImplementedError, match="float64"):
         numpy_ops.view(placeholder((4,), "float64"), "uint64")
     with monkeypatch.context() as mp:
@@ -1576,7 +1587,8 @@ def test_pr_d_review_regressions(monkeypatch):
     )
     assert sm0_out.shape == (0,) and sm0_out.dtype == np.float32
 
-    # 5. CUDA ScatterElements lowering preserves INT_MAX & >2**24 int32 precision.
+    # 5. CUDA ScatterElements lowering preserves INT_MAX & >2**24 int32
+    # precision.
     monkeypatch.setattr(compiler_tensor, "_uses_cuda_ep", lambda: True)
     seg_d = np.array([2147483647, 50000003, 50000001], "int32")
     seg_ids = np.array([1, 2, 2], "int32")
@@ -1617,7 +1629,9 @@ def test_pr_d_review_regressions(monkeypatch):
 
 
 def test_traced_passthrough_ops_preserve_64bit_onnx_dtype():
-    """Shape/layout/index ops must keep `int64` ONNX dtype under `x64_mode='off'`."""
+    """Shape/layout/index ops must keep `int64` ONNX dtype under
+    `x64_mode='off'`.
+    """
     x_np = np.arange(1, 7, dtype="int64").reshape(2, 3)
     idx_np = np.array([[2, 0, 1], [1, 2, 0]], dtype="int64")
     cases = [
