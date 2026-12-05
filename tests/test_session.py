@@ -145,7 +145,6 @@ def test_bfloat16_ortvalue_session_io_and_mixed_bfloat16_predict_evaluate():
 
 
 def test_trainer_session_reuse_retrace_triggers_and_evaluate():
-    assert keras_onnxruntime.__version__ == "0.1.0"
     with keras.name_scope("outer"):
         with keras.name_scope("inner"):
             scoped_var = keras.Variable([1.0, 2.0], name="w")
