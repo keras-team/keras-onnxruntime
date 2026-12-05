@@ -3,6 +3,7 @@ import math
 import sys
 
 import numpy as np
+
 from keras.src.backend.common import is_float_dtype
 from keras.src.backend.common import standardize_dtype
 from keras.src.backend.config import floatx
@@ -47,9 +48,7 @@ def _onnx_seed_attr(seed):
         return {}
     if isinstance(seed, (int, np.integer)):
         s = int(seed)
-        return {
-            "seed": float(s) if 0 <= s <= 0xFFFFFF else _mix_seed_24bit(s)
-        }
+        return {"seed": float(s) if 0 <= s <= 0xFFFFFF else _mix_seed_24bit(s)}
     if isinstance(seed, SeedGenerator):
         state = seed.next()
         if tracing.is_symbolic(state):
@@ -159,9 +158,7 @@ def truncated_normal(shape, mean=0.0, stddev=1.0, dtype=None, seed=None):
                 numpy_ops.exp(numpy_ops.negative(numpy_ops.multiply(y, y))),
             )
             y = numpy_ops.subtract(y, numpy_ops.divide(err, deriv))
-        z = numpy_ops.clip(
-            numpy_ops.multiply(y, math.sqrt(2.0)), -2.0, 2.0
-        )
+        z = numpy_ops.clip(numpy_ops.multiply(y, math.sqrt(2.0)), -2.0, 2.0)
         out = numpy_ops.add(
             numpy_ops.multiply(z, tracing.as_input(stddev, comp_dt)),
             tracing.as_input(mean, comp_dt),
@@ -210,7 +207,12 @@ def uniform(shape, minval=0.0, maxval=1.0, dtype=None, seed=None):
         )
         min_sym = tracing.is_symbolic(minval)
         max_sym = tracing.is_symbolic(maxval)
-        if min_sym or max_sym or float(np.asarray(minval)) != 0.0 or float(np.asarray(maxval)) != 1.0:
+        if (
+            min_sym
+            or max_sym
+            or float(np.asarray(minval)) != 0.0
+            or float(np.asarray(maxval)) != 1.0
+        ):
             lo_t = tracing.as_input(minval, comp_dt)
             hi_t = tracing.as_input(maxval, comp_dt)
             u = numpy_ops.add(
@@ -239,9 +241,7 @@ def _sanitize_multinomial_logits_2d(in_2d):
     any_finite = numpy_ops.any(finite_mask, axis=-1, keepdims=True)
     safe_for_max = numpy_ops.where(finite_mask, x, -1e38)
     row_max = numpy_ops.max(safe_for_max, axis=-1, keepdims=True)
-    shifted = numpy_ops.where(
-        any_finite, numpy_ops.subtract(x, row_max), zeros
-    )
+    shifted = numpy_ops.where(any_finite, numpy_ops.subtract(x, row_max), zeros)
     pos_inf_logits = numpy_ops.where(is_pos_inf, zeros, neg_large)
     out = numpy_ops.where(has_pos_inf, pos_inf_logits, shifted)
     return numpy_ops.where(has_nan, zeros, out)
@@ -297,7 +297,9 @@ def categorical(logits, num_samples, dtype="int32", seed=None):
                 else tracing.emit(
                     "Identity",
                     [res_empty],
-                    tracing.ONNXKerasTensor((*out_batch_shape, n_samples), dtype),
+                    tracing.ONNXKerasTensor(
+                        (*out_batch_shape, n_samples), dtype
+                    ),
                 )
             )
         num_classes = (
@@ -366,7 +368,9 @@ def categorical(logits, num_samples, dtype="int32", seed=None):
     has_nan = np.any(np.isnan(flat), axis=-1, keepdims=True)
     is_pos_inf = np.isposinf(flat)
     has_pos_inf = np.any(is_pos_inf, axis=-1, keepdims=True)
-    row_max = np.max(np.where(np.isfinite(flat), flat, -np.inf), axis=-1, keepdims=True)
+    row_max = np.max(
+        np.where(np.isfinite(flat), flat, -np.inf), axis=-1, keepdims=True
+    )
     row_max = np.where(np.isfinite(row_max), row_max, 0.0)
     probs = np.exp(np.where(np.isfinite(flat), flat - row_max, -np.inf))
     probs = np.where(has_pos_inf, is_pos_inf.astype(np.float64), probs)
@@ -479,7 +483,9 @@ def dropout(inputs, rate, noise_shape=None, seed=None):
             for i, n in enumerate(noise_shape)
         )
     keep_prob = 1.0 - float(rate)
-    mask = np.broadcast_to(rng.uniform(size=resolved_shape) < keep_prob, arr.shape)
+    mask = np.broadcast_to(
+        rng.uniform(size=resolved_shape) < keep_prob, arr.shape
+    )
     scaled = (arr / np.array(keep_prob, dtype=arr.dtype)).astype(arr.dtype)
     return np.where(mask, scaled, np.zeros_like(arr))
 
@@ -523,7 +529,9 @@ def gamma(shape, alpha, dtype=None, seed=None):
         c = numpy_ops.divide(1.0, numpy_ops.sqrt(numpy_ops.multiply(9.0, d)))
         z = normal(b_sh, dtype="float32", seed=_derive_subseed(seed, 11))
         v = numpy_ops.power(
-            numpy_ops.maximum(1e-6, numpy_ops.add(1.0, numpy_ops.multiply(c, z))),
+            numpy_ops.maximum(
+                1e-6, numpy_ops.add(1.0, numpy_ops.multiply(c, z))
+            ),
             3.0,
         )
         samp = numpy_ops.multiply(d, v)
@@ -600,7 +608,9 @@ def binomial(shape, counts, probabilities, dtype=None, seed=None):
 
         def _exact_trials():
             def _trial(step_i, acc):
-                u_i = uniform(b_sh, minval=0.0, maxval=1.0, dtype="float32", seed=None)
+                u_i = uniform(
+                    b_sh, minval=0.0, maxval=1.0, dtype="float32", seed=None
+                )
                 active = numpy_ops.less(step_i, n_int)
                 hit = numpy_ops.logical_and(active, numpy_ops.less(u_i, p_b))
                 return numpy_ops.add(acc, core.cast(hit, "float32"))
@@ -625,7 +635,9 @@ def binomial(shape, counts, probabilities, dtype=None, seed=None):
         return core.cast(res, dtype)
     norm_shape = _normalize_shape(dims)
     c_np = core.convert_to_tensor(counts).astype("int64")
-    p_np = core.convert_to_tensor(probabilities, dtype="float32").astype("float64")
+    p_np = core.convert_to_tensor(probabilities, dtype="float32").astype(
+        "float64"
+    )
     seed_val = draw_seed(seed)
     rng = _numpy_rng(seed_val)
     return rng.binomial(n=c_np, p=p_np, size=norm_shape).astype(

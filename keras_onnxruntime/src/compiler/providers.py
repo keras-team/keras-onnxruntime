@@ -23,6 +23,7 @@ def require_onnxruntime():
         raise ImportError(_ORT_INSTALL_HINT)
     return ort
 
+
 # Auto-enabled only when a dedicated GPU wheel (`onnxruntime-gpu` or
 # `onnxruntime-directml`) is installed. `CoreMLExecutionProvider` is bundled in
 # the standard macOS CPU wheel and downcasts FP32 Conv weights to FP16, so it
@@ -121,7 +122,10 @@ def _with_device_id(provider_name, dev_idx):
 
 def _append_cpu_fallback(entries, available_set):
     names = {_provider_name(e) for e in entries}
-    if "CPUExecutionProvider" in available_set and "CPUExecutionProvider" not in names:
+    if (
+        "CPUExecutionProvider" in available_set
+        and "CPUExecutionProvider" not in names
+    ):
         return [*entries, "CPUExecutionProvider"]
     return list(entries)
 
@@ -200,11 +204,7 @@ def _resolve_from_device(dev_type, dev_idx, available, available_set):
             f"Device '{dev_type}' requires {target!r}, which is not available. "
             f"Available providers: {list(available)}"
         )
-    entry = (
-        target
-        if dev_type == "coreml"
-        else _with_device_id(target, dev_idx)
-    )
+    entry = target if dev_type == "coreml" else _with_device_id(target, dev_idx)
     return _append_cpu_fallback([entry], available_set)
 
 
@@ -241,7 +241,9 @@ def _maybe_preload_cuda_dlls(resolved):
         if _CUDA_DLLS_PRELOADED:
             return
         try:
-            preload = getattr(ort, "preload_dlls", None) if ort is not None else None
+            preload = (
+                getattr(ort, "preload_dlls", None) if ort is not None else None
+            )
             if callable(preload):
                 try:
                     preload()

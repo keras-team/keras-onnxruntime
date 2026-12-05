@@ -3,11 +3,12 @@
 import ctypes
 
 import numpy as np
-from keras.src.backend.common import standardize_dtype
 from onnx import StringStringEntryProto
 from onnx import TensorProto
 from onnx import helper
 from onnx import numpy_helper
+
+from keras.src.backend.common import standardize_dtype
 
 from .providers import effective_ort_providers
 from .providers import require_onnxruntime
@@ -112,7 +113,12 @@ def _build_model(inputs, outputs, externalize_min_bytes=None):
         return const_name
 
     def compile_graph(
-        graph_name, g_inputs, g_outputs, outer_tensor_names, min_uid=0, prefix=""
+        graph_name,
+        g_inputs,
+        g_outputs,
+        outer_tensor_names,
+        min_uid=0,
+        prefix="",
     ):
         tensor_names = dict(outer_tensor_names)
 
@@ -195,7 +201,9 @@ def _build_model(inputs, outputs, externalize_min_bytes=None):
                 helper.make_tensor_value_info(
                     out_name,
                     to_onnx_dtype(tensor.dtype),
-                    list(tensor.shape) if prefix else [None] * len(tensor.shape),
+                    list(tensor.shape)
+                    if prefix
+                    else [None] * len(tensor.shape),
                 )
             )
 

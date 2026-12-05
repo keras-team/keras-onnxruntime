@@ -1,4 +1,5 @@
 import numpy as np
+
 from keras.src.backend.common.variables import Variable as KerasVariable
 
 from .compiler import tensor as tracing
@@ -11,8 +12,10 @@ from .tensor import ONNXTensor
 # Bumped on every initialization or assignment to any variable.
 _ASSIGNMENT_COUNT = 0
 
+
 def assignment_count():
     return _ASSIGNMENT_COUNT
+
 
 def _frozen(value, dtype):
     """A private read-only copy of `value`.
@@ -24,6 +27,7 @@ def _frozen(value, dtype):
     array = np.array(value, dtype=to_numpy_dtype(dtype))
     array.setflags(write=False)
     return array
+
 
 class Variable(KerasVariable):
     """

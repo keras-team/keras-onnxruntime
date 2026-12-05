@@ -2,6 +2,7 @@ import itertools
 
 import ml_dtypes
 import numpy as np
+
 from keras.src.backend.common import dtypes
 from keras.src.backend.common import is_float_dtype
 from keras.src.backend.common import is_int_dtype
@@ -296,7 +297,13 @@ _KERNELS = {
 
 
 def _compute_weight_mat_np(
-    input_size, output_size, scale, translation, kernel_name, antialias, dtype=None
+    input_size,
+    output_size,
+    scale,
+    translation,
+    kernel_name,
+    antialias,
+    dtype=None,
 ):
     if dtype is not None:
         dt = np.float64 if dtype in ("float64", np.float64) else np.float32
@@ -305,7 +312,9 @@ def _compute_weight_mat_np(
         if dt not in (np.float32, np.float64):
             dt = np.float32
     inv_scale = np.asarray(1.0, dtype=dt) / np.asarray(scale, dtype=dt)
-    kernel_scale = np.maximum(inv_scale, 1.0) if antialias else np.asarray(1.0, dtype=dt)
+    kernel_scale = (
+        np.maximum(inv_scale, 1.0) if antialias else np.asarray(1.0, dtype=dt)
+    )
     sample_f = (
         (np.arange(output_size, dtype=dt) + 0.5) * inv_scale
         - np.asarray(translation, dtype=dt) * inv_scale
@@ -360,7 +369,9 @@ def _compute_weight_mat_symbolic(
     kernel_scale = numpy_ops.maximum(inv_scale, one) if antialias else one
 
     out_pos = tracing.constant(
-        np.arange(out_size, dtype=np.float64 if comp_dt == "float64" else np.float32),
+        np.arange(
+            out_size, dtype=np.float64 if comp_dt == "float64" else np.float32
+        ),
         comp_dt,
     )
     sample_f = numpy_ops.subtract(
@@ -390,7 +401,9 @@ def _compute_weight_mat_symbolic(
             numpy_ops.multiply(
                 numpy_ops.multiply(
                     numpy_ops.subtract(
-                        numpy_ops.multiply(tracing.constant(1.5, comp_dt), dist),
+                        numpy_ops.multiply(
+                            tracing.constant(1.5, comp_dt), dist
+                        ),
                         tracing.constant(2.5, comp_dt),
                     ),
                     dist,
@@ -442,9 +455,7 @@ def _compute_weight_mat_symbolic(
             numpy_ops.divide(num, safe_den),
             one,
         )
-        weights = numpy_ops.where(
-            numpy_ops.greater(dist, rad_c), zero, weights
-        )
+        weights = numpy_ops.where(numpy_ops.greater(dist, rad_c), zero, weights)
 
     total_sum = numpy_ops.sum(weights, axis=0, keepdims=True)
     eps_c = tracing.constant(1000.0 * float(np.finfo(np.float32).eps), comp_dt)
@@ -473,8 +484,12 @@ def _crop_or_pad_aspect_symbolic(
     h_static, w_static = x_nchw.shape[2], x_nchw.shape[3]
     if crop:
         if h_static is not None and w_static is not None:
-            ch = max(min(h_static, int(float(w_static * target_h) / target_w)), 1)
-            cw = max(min(w_static, int(float(h_static * target_w) / target_h)), 1)
+            ch = max(
+                min(h_static, int(float(w_static * target_h) / target_w)), 1
+            )
+            cw = max(
+                min(w_static, int(float(h_static * target_w) / target_h)), 1
+            )
             hs = int(float(h_static - ch) / 2)
             ws = int(float(w_static - cw) / 2)
             return x_nchw[:, :, hs : hs + ch, ws : ws + cw]
@@ -509,7 +524,9 @@ def _crop_or_pad_aspect_symbolic(
             ),
             "int64",
         )
-        return x_nchw[:, :, hs : numpy_ops.add(hs, ch), ws : numpy_ops.add(ws, cw)]
+        return x_nchw[
+            :, :, hs : numpy_ops.add(hs, ch), ws : numpy_ops.add(ws, cw)
+        ]
 
     if pad:
         if h_static is not None and w_static is not None:
@@ -592,9 +609,7 @@ def _resize_symbolic(
 
     orig_dt = standardize_dtype(x.dtype)
     comp_dt = (
-        orig_dt
-        if orig_dt in ("float16", "float32", "float64")
-        else "float32"
+        orig_dt if orig_dt in ("float16", "float32", "float64") else "float32"
     )
     if (
         interpolation in ("bicubic", "lanczos3", "lanczos5") or antialias
@@ -799,7 +814,11 @@ def resize(
             "Argument `size` must be a tuple of two elements "
             f"(height, width). Received: size={size}"
         )
-    img_t = images if tracing.is_symbolic(images) else core.convert_to_tensor(images)
+    img_t = (
+        images
+        if tracing.is_symbolic(images)
+        else core.convert_to_tensor(images)
+    )
     _validate_images_rank_3_or_4(img_t.shape)
     if tracing.is_symbolic(images):
         return _resize_symbolic(
@@ -845,7 +864,11 @@ def _boundary_index_symbolic(idx_i64, dim_i64, fill_mode):
         safe_d = numpy_ops.maximum(one, dim_i64)
         wrapped = numpy_ops.mod(idx_i64, safe_d)
         return (
-            numpy_ops.where(numpy_ops.less(dim_i64, tracing.constant(2, "int64")), zero, wrapped),
+            numpy_ops.where(
+                numpy_ops.less(dim_i64, tracing.constant(2, "int64")),
+                zero,
+                wrapped,
+            ),
             None,
         )
     if fill_mode == "mirror":
@@ -896,8 +919,14 @@ def map_coordinates(
             f"Received: order={order}"
         )
     any_sym = tracing.any_symbolic(inputs, coordinates)
-    in_t = inputs if tracing.is_symbolic(inputs) else core.convert_to_tensor(inputs)
-    if isinstance(coordinates, (list, tuple)) and not tracing.is_symbolic(coordinates):
+    in_t = (
+        inputs
+        if tracing.is_symbolic(inputs)
+        else core.convert_to_tensor(inputs)
+    )
+    if isinstance(coordinates, (list, tuple)) and not tracing.is_symbolic(
+        coordinates
+    ):
         if any(tracing.is_symbolic(c) for c in coordinates):
             any_sym = True
             coord_t = numpy_ops.stack(list(coordinates), axis=0)
@@ -924,12 +953,12 @@ def map_coordinates(
     orig_dt = standardize_dtype(in_t.dtype)
     if any_sym:
         k_ndim = len(in_t.shape)
-        comp_dt = (
-            "float64"
-            if orig_dt == "float64"
-            else "float32"
+        comp_dt = "float64" if orig_dt == "float64" else "float32"
+        in_work = (
+            core.cast(in_t, comp_dt)
+            if is_float_dtype(orig_dt) or order == 1
+            else in_t
         )
-        in_work = core.cast(in_t, comp_dt) if is_float_dtype(orig_dt) or order == 1 else in_t
         work_dt = standardize_dtype(in_work.dtype)
         c_f = core.cast(coord_t, comp_dt)
         coord_slices = core.unstack(c_f, num=k_ndim, axis=0)
@@ -946,7 +975,9 @@ def map_coordinates(
             safe_list = []
             valid_mask = None
             for ax in range(k_ndim):
-                idx_ax = tracing.as_input(numpy_ops.round(coord_slices[ax]), "int64")
+                idx_ax = tracing.as_input(
+                    numpy_ops.round(coord_slices[ax]), "int64"
+                )
                 s_ax, v_ax = _boundary_index_symbolic(
                     idx_ax, dims_i64[ax], fill_mode
                 )
@@ -966,9 +997,7 @@ def map_coordinates(
             if valid_mask is not None:
                 gathered = numpy_ops.where(valid_mask, gathered, fill_const)
             return (
-                gathered
-                if work_dt == orig_dt
-                else core.cast(gathered, orig_dt)
+                gathered if work_dt == orig_dt else core.cast(gathered, orig_dt)
             )
 
         floors_i64 = []
@@ -997,9 +1026,7 @@ def map_coordinates(
                     else numpy_ops.subtract(one_f, fracs[ax])
                 )
                 w_prod = (
-                    w_ax
-                    if w_prod is None
-                    else numpy_ops.multiply(w_prod, w_ax)
+                    w_ax if w_prod is None else numpy_ops.multiply(w_prod, w_ax)
                 )
                 s_ax, v_ax = _boundary_index_symbolic(
                     idx_ax, dims_i64[ax], fill_mode
@@ -1043,8 +1070,7 @@ def map_coordinates(
     # Match Keras NumPy backend `np.int64` shift promotion when `p[0] > 0`
     # so float32 coordinates keep full precision during scipy interpolation.
     shifted = [
-        c + (np.int64(p[0]) if p[0] else 0)
-        for p, c in zip(padding, coord_arr)
+        c + (np.int64(p[0]) if p[0] else 0) for p, c in zip(padding, coord_arr)
     ]
     pad_mode = {
         "nearest": "edge",
@@ -1054,7 +1080,11 @@ def map_coordinates(
     np_work_dt = (
         np.float64
         if orig_dt == "float64"
-        else (np.float32 if is_float_dtype(orig_dt) else tracing.to_numpy_dtype(orig_dt))
+        else (
+            np.float32
+            if is_float_dtype(orig_dt)
+            else tracing.to_numpy_dtype(orig_dt)
+        )
     )
     in_arr = np.asarray(in_t, dtype=np_work_dt)
     if fill_mode == "constant":
@@ -1122,9 +1152,7 @@ def _sample_bhwc_2d_symbolic(
                 batch_dims=1,
             )
             if vy is not None and vx is not None:
-                valid = numpy_ops.expand_dims(
-                    numpy_ops.logical_and(vy, vx), -1
-                )
+                valid = numpy_ops.expand_dims(numpy_ops.logical_and(vy, vx), -1)
                 val = numpy_ops.where(valid, val, fill_c)
             w_2d = numpy_ops.expand_dims(numpy_ops.multiply(wy, wx), -1)
             term = numpy_ops.multiply(val, w_2d)
@@ -1152,7 +1180,11 @@ def affine_transform(
             f"{FILL_MODES}. Received: {fill_mode}"
         )
     any_sym = tracing.any_symbolic(images, transform)
-    img_t = images if tracing.is_symbolic(images) else core.convert_to_tensor(images)
+    img_t = (
+        images
+        if tracing.is_symbolic(images)
+        else core.convert_to_tensor(images)
+    )
     tr_t = (
         transform
         if tracing.is_symbolic(transform)
@@ -1172,11 +1204,7 @@ def affine_transform(
         )
 
     orig_dt = standardize_dtype(img_t.dtype)
-    comp_dt = (
-        "float64"
-        if orig_dt == "float64"
-        else "float32"
-    )
+    comp_dt = "float64" if orig_dt == "float64" else "float32"
     order = AFFINE_TRANSFORM_INTERPOLATIONS[interpolation]
 
     if any_sym:
@@ -1362,9 +1390,7 @@ def _solve_8x8_symbolic(mat_b88, rhs_b81, comp_dt):
     for k in range(8):
         col_k = aug[:, :, k]
         abs_col = numpy_ops.abs(col_k)
-        valid_rows = tracing.constant(
-            (np.arange(8) >= k).reshape(1, 8), "bool"
-        )
+        valid_rows = tracing.constant((np.arange(8) >= k).reshape(1, 8), "bool")
         masked_abs = numpy_ops.where(
             valid_rows, abs_col, tracing.constant(-1.0, comp_dt)
         )
@@ -1463,13 +1489,31 @@ def compute_homography_matrix(start_points, end_points):
     for i in range(4):
         rows.append(
             np.stack(
-                [ex[i], ey[i], ones, zeros, zeros, zeros, -sx[i] * ex[i], -sx[i] * ey[i]],
+                [
+                    ex[i],
+                    ey[i],
+                    ones,
+                    zeros,
+                    zeros,
+                    zeros,
+                    -sx[i] * ex[i],
+                    -sx[i] * ey[i],
+                ],
                 axis=-1,
             )
         )
         rows.append(
             np.stack(
-                [zeros, zeros, zeros, ex[i], ey[i], ones, -sy[i] * ex[i], -sy[i] * ey[i]],
+                [
+                    zeros,
+                    zeros,
+                    zeros,
+                    ex[i],
+                    ey[i],
+                    ones,
+                    -sy[i] * ex[i],
+                    -sy[i] * ey[i],
+                ],
                 axis=-1,
             )
         )
@@ -1495,7 +1539,11 @@ def perspective_transform(
             f"{set(AFFINE_TRANSFORM_INTERPOLATIONS)}. Received: {interpolation}"
         )
     any_sym = tracing.any_symbolic(images, start_points, end_points)
-    img_t = images if tracing.is_symbolic(images) else core.convert_to_tensor(images)
+    img_t = (
+        images
+        if tracing.is_symbolic(images)
+        else core.convert_to_tensor(images)
+    )
     sp_t = (
         start_points
         if tracing.is_symbolic(start_points)
@@ -1507,16 +1555,20 @@ def perspective_transform(
         else core.convert_to_tensor(end_points)
     )
     _validate_images_rank_3_or_4(img_t.shape)
-    if sp_t.ndim not in (2, 3) or (
-        sp_t.shape[-2] is not None and sp_t.shape[-2] != 4
-    ) or (sp_t.shape[-1] is not None and sp_t.shape[-1] != 2):
+    if (
+        sp_t.ndim not in (2, 3)
+        or (sp_t.shape[-2] is not None and sp_t.shape[-2] != 4)
+        or (sp_t.shape[-1] is not None and sp_t.shape[-1] != 2)
+    ):
         raise ValueError(
             "Invalid start_points shape: expected (4,2) for a single image"
             f" or (N,4,2) for a batch. Received shape: {sp_t.shape}"
         )
-    if ep_t.ndim not in (2, 3) or (
-        ep_t.shape[-2] is not None and ep_t.shape[-2] != 4
-    ) or (ep_t.shape[-1] is not None and ep_t.shape[-1] != 2):
+    if (
+        ep_t.ndim not in (2, 3)
+        or (ep_t.shape[-2] is not None and ep_t.shape[-2] != 4)
+        or (ep_t.shape[-1] is not None and ep_t.shape[-1] != 2)
+    ):
         raise ValueError(
             "Invalid end_points shape: expected (4,2) for a single image"
             f" or (N,4,2) for a batch. Received shape: {ep_t.shape}"
@@ -1618,7 +1670,11 @@ def gaussian_blur(
 ):
     data_format = standardize_data_format(data_format)
     is_sym = tracing.any_symbolic(images, kernel_size, sigma)
-    img_t = images if tracing.is_symbolic(images) else core.convert_to_tensor(images)
+    img_t = (
+        images
+        if tracing.is_symbolic(images)
+        else core.convert_to_tensor(images)
+    )
     _validate_images_rank_3_or_4(img_t.shape)
     if isinstance(kernel_size, (int, np.integer)):
         kh = kw = int(kernel_size)
@@ -1626,7 +1682,11 @@ def gaussian_blur(
         ks = core.convert_to_tensor(kernel_size)
         kh, kw = int(ks[0]), int(ks[1])
     orig_dt = standardize_dtype(img_t.dtype)
-    comp_dt = "float32" if is_sym else ("float64" if orig_dt == "float64" else "float32")
+    comp_dt = (
+        "float32"
+        if is_sym
+        else ("float64" if orig_dt == "float64" else "float32")
+    )
 
     was_3d = img_t.ndim == 3
     channels_axis = -1 if data_format == "channels_last" else -3
@@ -1637,7 +1697,12 @@ def gaussian_blur(
         )
 
     def _gauss_1d(sz, sig_val):
-        coords = np.arange(sz, dtype=np.float64 if comp_dt == "float64" else np.float32) - (sz - 1) / 2.0
+        coords = (
+            np.arange(
+                sz, dtype=np.float64 if comp_dt == "float64" else np.float32
+            )
+            - (sz - 1) / 2.0
+        )
         if tracing.is_symbolic(sig_val):
             c_t = tracing.constant(coords, comp_dt)
             s_t = core.cast(sig_val, comp_dt)
@@ -1689,11 +1754,13 @@ def gaussian_blur(
         x_f = core.cast(x, comp_dt)
         if data_format == "channels_last":
             x_pad = numpy_ops.pad(
-                x_f, [(0, 0), (pad_h, pad_h_after), (pad_w, pad_w_after), (0, 0)]
+                x_f,
+                [(0, 0), (pad_h, pad_h_after), (pad_w, pad_w_after), (0, 0)],
             )
         else:
             x_pad = numpy_ops.pad(
-                x_f, [(0, 0), (0, 0), (pad_h, pad_h_after), (pad_w, pad_w_after)]
+                x_f,
+                [(0, 0), (0, 0), (pad_h, pad_h_after), (pad_w, pad_w_after)],
             )
         blurred = nn_ops.depthwise_conv(
             x_pad,
@@ -1709,7 +1776,9 @@ def gaussian_blur(
         return blurred if comp_dt == orig_dt else core.cast(blurred, orig_dt)
 
     x = np.expand_dims(img_t, 0) if was_3d else img_t
-    x_f = x.astype(np.float64 if comp_dt == "float64" else np.float32, copy=False)
+    x_f = x.astype(
+        np.float64 if comp_dt == "float64" else np.float32, copy=False
+    )
     if data_format == "channels_last":
         x_pad = np.pad(
             x_f, [(0, 0), (pad_h, pad_h_after), (pad_w, pad_w_after), (0, 0)]
@@ -1769,7 +1838,11 @@ def elastic_transform(
             f"{FILL_MODES}. Received: {fill_mode}"
         )
     any_sym = tracing.any_symbolic(images, alpha, sigma)
-    img_t = images if tracing.is_symbolic(images) else core.convert_to_tensor(images)
+    img_t = (
+        images
+        if tracing.is_symbolic(images)
+        else core.convert_to_tensor(images)
+    )
     _validate_images_rank_3_or_4(img_t.shape)
     if tracing.is_symbolic(sigma):
         raise NotImplementedError(
@@ -1792,19 +1865,33 @@ def elastic_transform(
         b_rt, h_rt, w_rt = sh[0], sh[1], sh[2]
         seed_x, seed_y = _split_elastic_seeds(seed)
         dx = numpy_ops.multiply(
-            random_ops.normal((b_rt, h_rt, w_rt, 1), dtype=comp_dt, seed=seed_x),
+            random_ops.normal(
+                (b_rt, h_rt, w_rt, 1), dtype=comp_dt, seed=seed_x
+            ),
             tracing.constant(sig_val, comp_dt),
         )
         dy = numpy_ops.multiply(
-            random_ops.normal((b_rt, h_rt, w_rt, 1), dtype=comp_dt, seed=seed_y),
+            random_ops.normal(
+                (b_rt, h_rt, w_rt, 1), dtype=comp_dt, seed=seed_y
+            ),
             tracing.constant(sig_val, comp_dt),
         )
         dx = numpy_ops.squeeze(
-            gaussian_blur(dx, kernel_size=ks, sigma=(sig_val, sig_val), data_format="channels_last"),
+            gaussian_blur(
+                dx,
+                kernel_size=ks,
+                sigma=(sig_val, sig_val),
+                data_format="channels_last",
+            ),
             axis=-1,
         )
         dy = numpy_ops.squeeze(
-            gaussian_blur(dy, kernel_size=ks, sigma=(sig_val, sig_val), data_format="channels_last"),
+            gaussian_blur(
+                dy,
+                kernel_size=ks,
+                sigma=(sig_val, sig_val),
+                data_format="channels_last",
+            ),
             axis=-1,
         )
         ys_i64 = _axis_iota_i64(x_f.shape[1], h_rt)
@@ -1834,15 +1921,31 @@ def elastic_transform(
     bsz, h, w, ch = x.shape
     np_in_dt = tracing.to_numpy_dtype(orig_dt)
     rng = random_ops._numpy_rng(draw_seed(seed))
-    dx = rng.normal(size=(bsz, h, w, 1), loc=0.0, scale=1.0).astype(np_in_dt) * np.asarray(sig_val, dtype=np_in_dt)
-    dy = rng.normal(size=(bsz, h, w, 1), loc=0.0, scale=1.0).astype(np_in_dt) * np.asarray(sig_val, dtype=np_in_dt)
+    dx = rng.normal(size=(bsz, h, w, 1), loc=0.0, scale=1.0).astype(
+        np_in_dt
+    ) * np.asarray(sig_val, dtype=np_in_dt)
+    dy = rng.normal(size=(bsz, h, w, 1), loc=0.0, scale=1.0).astype(
+        np_in_dt
+    ) * np.asarray(sig_val, dtype=np_in_dt)
     dx = np.asarray(
-        gaussian_blur(dx, kernel_size=ks, sigma=(sig_val, sig_val), data_format="channels_last")
+        gaussian_blur(
+            dx,
+            kernel_size=ks,
+            sigma=(sig_val, sig_val),
+            data_format="channels_last",
+        )
     )[..., 0]
     dy = np.asarray(
-        gaussian_blur(dy, kernel_size=ks, sigma=(sig_val, sig_val), data_format="channels_last")
+        gaussian_blur(
+            dy,
+            kernel_size=ks,
+            sigma=(sig_val, sig_val),
+            data_format="channels_last",
+        )
     )[..., 0]
-    xx, yy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+    xx, yy = np.meshgrid(
+        np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32)
+    )
     dist_x = xx[None, :, :] + float(alpha) * dx.astype(np.float32)
     dist_y = yy[None, :, :] + float(alpha) * dy.astype(np.float32)
     out = np.empty_like(x)
@@ -1889,11 +1992,17 @@ def scale_and_translate(
     )
     sp_dims = tuple(int(d) for d in spatial_dims)
     any_sym = tracing.any_symbolic(images, scale, translation, output_shape)
-    img_t = images if tracing.is_symbolic(images) else core.convert_to_tensor(images)
+    img_t = (
+        images
+        if tracing.is_symbolic(images)
+        else core.convert_to_tensor(images)
+    )
     orig_dt = standardize_dtype(img_t.dtype)
 
     if len(sp_dims) == 0:
-        return img_t if tracing.is_symbolic(img_t) else np.array(img_t, copy=True)
+        return (
+            img_t if tracing.is_symbolic(img_t) else np.array(img_t, copy=True)
+        )
 
     if any_sym:
         comp_dt = "float64" if orig_dt == "float64" else "float32"
@@ -1964,9 +2073,7 @@ def scale_and_translate(
         cur = np.tensordot(cur, w_mat, axes=(d, 0))
         cur = np.moveaxis(cur, -1, d)
     if use_rounding:
-        cur = np.clip(
-            np.round(cur), float(np.min(img_t)), float(np.max(img_t))
-        )
+        cur = np.clip(np.round(cur), float(np.min(img_t)), float(np.max(img_t)))
     return cur.astype(tracing.to_numpy_dtype(orig_dt))
 
 
@@ -1979,7 +2086,11 @@ def sobel_edges(images, data_format=None):
             f"`sobel_edges` expects rank-4 batched images, got {img_t.shape}."
         )
     orig_dt = standardize_dtype(img_t.dtype)
-    comp_dt = "float32" if is_sym else ("float64" if orig_dt == "float64" else "float32")
+    comp_dt = (
+        "float32"
+        if is_sym
+        else ("float64" if orig_dt == "float64" else "float32")
+    )
     channels_axis = -1 if data_format == "channels_last" else 1
     num_ch = img_t.shape[channels_axis]
     if num_ch is None:
@@ -1996,7 +2107,9 @@ def sobel_edges(images, data_format=None):
         dtype=np.float64 if comp_dt == "float64" else np.float32,
     )
     k_pair = np.stack([ky, kx], axis=-1)  # (3, 3, 2)
-    dw_kernel = np.tile(k_pair[:, :, None, :], (1, 1, num_ch, 1))  # (3, 3, C, 2)
+    dw_kernel = np.tile(
+        k_pair[:, :, None, :], (1, 1, num_ch, 1)
+    )  # (3, 3, C, 2)
 
     if is_sym:
         x_f = core.cast(img_t, comp_dt)
@@ -2005,7 +2118,11 @@ def sobel_edges(images, data_format=None):
                 x_f, [(0, 0), (1, 1), (1, 1), (0, 0)], mode="symmetric"
             )
             conv_out = nn_ops.depthwise_conv(
-                x_pad, dw_kernel, strides=(1, 1), padding="valid", data_format="channels_last"
+                x_pad,
+                dw_kernel,
+                strides=(1, 1),
+                padding="valid",
+                data_format="channels_last",
             )
             sh = core.shape(x_f)
             res = numpy_ops.reshape(conv_out, (sh[0], sh[1], sh[2], num_ch, 2))
@@ -2015,14 +2132,24 @@ def sobel_edges(images, data_format=None):
                 x_f, [(0, 0), (0, 0), (1, 1), (1, 1)], mode="symmetric"
             )
             conv_out = nn_ops.depthwise_conv(
-                x_pad, dw_kernel, strides=(1, 1), padding="valid", data_format="channels_first"
+                x_pad,
+                dw_kernel,
+                strides=(1, 1),
+                padding="valid",
+                data_format="channels_first",
             )
             sh = core.shape(x_f)
             res_5d = numpy_ops.reshape(
                 conv_out, (sh[0], num_ch, 2, sh[2], sh[3])
             )
             res = numpy_ops.transpose(res_5d, (0, 1, 3, 4, 2))
-            res.shape = (img_t.shape[0], num_ch, img_t.shape[2], img_t.shape[3], 2)
+            res.shape = (
+                img_t.shape[0],
+                num_ch,
+                img_t.shape[2],
+                img_t.shape[3],
+                2,
+            )
         return res if comp_dt == orig_dt else core.cast(res, orig_dt)
 
     import scipy.ndimage

@@ -91,4 +91,4 @@ ignore = ["E741"]
 
 [tool.ruff.lint.isort]
 force-single-line = true
-known-first-party = ["keras_onnxruntime"]
+known-first-party = ["keras", "keras_onnxruntime"]

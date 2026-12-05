@@ -3,6 +3,7 @@ import math
 
 import numpy as np
 import scipy.special
+
 from keras.src.backend.common import dtypes
 from keras.src.backend.common import is_float_dtype
 from keras.src.backend.common import standardize_data_format
@@ -101,8 +102,12 @@ def softsign(x):
 
 def soft_shrink(x, threshold=0.5):
     x_t = _promote_float_input(x)
-    t_val = float(threshold) if not tracing.is_symbolic(threshold) else threshold
-    neg_t = -t_val if not tracing.is_symbolic(t_val) else numpy_ops.negative(t_val)
+    t_val = (
+        float(threshold) if not tracing.is_symbolic(threshold) else threshold
+    )
+    neg_t = (
+        -t_val if not tracing.is_symbolic(t_val) else numpy_ops.negative(t_val)
+    )
     return numpy_ops.where(
         numpy_ops.greater(x_t, t_val),
         numpy_ops.subtract(x_t, t_val),
@@ -116,9 +121,7 @@ def soft_shrink(x, threshold=0.5):
 
 def sparse_plus(x):
     x_t = _promote_float_input(x)
-    mid = numpy_ops.multiply(
-        0.25, numpy_ops.square(numpy_ops.add(x_t, 1.0))
-    )
+    mid = numpy_ops.multiply(0.25, numpy_ops.square(numpy_ops.add(x_t, 1.0)))
     return numpy_ops.where(
         numpy_ops.less_equal(x_t, -1.0),
         numpy_ops.zeros_like(x_t),
@@ -161,7 +164,9 @@ def hard_tanh(x):
 
 def hard_shrink(x, threshold=0.5):
     x_t = _promote_float_input(x)
-    t_val = float(threshold) if not tracing.is_symbolic(threshold) else threshold
+    t_val = (
+        float(threshold) if not tracing.is_symbolic(threshold) else threshold
+    )
     return numpy_ops.where(
         numpy_ops.greater(numpy_ops.abs(x_t), t_val),
         x_t,
@@ -195,8 +200,12 @@ def silu(x):
     if tracing.is_symbolic(x_t):
         return numpy_ops.multiply(x_t, _activation("Sigmoid", x_t))
     return (
-        x_t.astype(np.float32) * sigmoid(x_t).astype(np.float32)
-    ).astype(x_t.dtype) if standardize_dtype(x_t.dtype) in ("float16", "bfloat16") else x_t * sigmoid(x_t)
+        (x_t.astype(np.float32) * sigmoid(x_t).astype(np.float32)).astype(
+            x_t.dtype
+        )
+        if standardize_dtype(x_t.dtype) in ("float16", "bfloat16")
+        else x_t * sigmoid(x_t)
+    )
 
 
 swish = silu
@@ -252,7 +261,9 @@ def hard_sigmoid(x):
     x_t = _promote_float_input(x)
     if tracing.is_symbolic(x_t):
         return _activation("HardSigmoid", x_t, alpha=1.0 / 6.0, beta=0.5)
-    scaled = x_t / np.array(6.0, dtype=x_t.dtype) + np.array(0.5, dtype=x_t.dtype)
+    scaled = x_t / np.array(6.0, dtype=x_t.dtype) + np.array(
+        0.5, dtype=x_t.dtype
+    )
     return np.minimum(
         np.maximum(scaled, np.array(0.0, dtype=x_t.dtype)),
         np.array(1.0, dtype=x_t.dtype),
@@ -275,7 +286,9 @@ def squareplus(x, b=4):
         x_sym = x_t if tracing.is_symbolic(x_t) else core.convert_to_tensor(x_t)
         x_dtype = standardize_dtype(x_sym.dtype)
         b_in = tracing.as_input(b, x_dtype)
-        return (x_sym + numpy_ops.sqrt(numpy_ops.multiply(x_sym, x_sym) + b_in)) * 0.5
+        return (
+            x_sym + numpy_ops.sqrt(numpy_ops.multiply(x_sym, x_sym) + b_in)
+        ) * 0.5
     b_arr = np.asarray(b, dtype=x_t.dtype)
     return (x_t + np.sqrt(x_t * x_t + b_arr)) / np.array(2.0, dtype=x_t.dtype)
 
@@ -285,7 +298,9 @@ def _softmax_or_log_softmax(x, axis, log):
     op_name = "LogSoftmax" if log else "Softmax"
     if isinstance(axis, (tuple, list)):
         if len(axis) == 0:
-            return numpy_ops.zeros_like(x_t) if log else numpy_ops.ones_like(x_t)
+            return (
+                numpy_ops.zeros_like(x_t) if log else numpy_ops.ones_like(x_t)
+            )
         norm_axes = [canonicalize_axis(int(a), x_t.ndim) for a in axis]
         if len(set(norm_axes)) != len(norm_axes):
             raise ValueError(f"Duplicate axes in `{op_name.lower()}`: {axis}.")
@@ -296,14 +311,14 @@ def _softmax_or_log_softmax(x, axis, log):
         x_tr = numpy_ops.transpose(x_t, perm)
         if tracing.is_symbolic(x_tr):
             tr_dims = tracing.emit_shape(x_tr)
-            prefix = (
-                core.slice(tr_dims, [0], [len(keep)]) if keep else None
-            )
+            prefix = core.slice(tr_dims, [0], [len(keep)]) if keep else None
             spec_1d = tracing.ONNXKerasTensor((1,), "int64")
             tail_prod = core.slice(tr_dims, [len(keep)], [1])
             for ax_idx in range(len(keep) + 1, x_tr.ndim):
                 tail_prod = tracing.emit(
-                    "Mul", [tail_prod, core.slice(tr_dims, [ax_idx], [1])], spec_1d
+                    "Mul",
+                    [tail_prod, core.slice(tr_dims, [ax_idx], [1])],
+                    spec_1d,
                 )
             flat_target = (
                 tail_prod
@@ -312,7 +327,9 @@ def _softmax_or_log_softmax(x, axis, log):
             )
             static_flat = tuple(x_tr.shape[i] for i in range(len(keep))) + (
                 None
-                if any(x_tr.shape[i] is None for i in range(len(keep), x_tr.ndim))
+                if any(
+                    x_tr.shape[i] is None for i in range(len(keep), x_tr.ndim)
+                )
                 else math.prod(x_tr.shape[len(keep) :]),
             )
             x_flat = tracing.emit(
@@ -327,14 +344,18 @@ def _softmax_or_log_softmax(x, axis, log):
             y_tr = np.empty_like(x_tr)
         else:
             flat_shape = tuple(x_tr.shape[: len(keep)]) + (-1,)
-            y_flat = _softmax_or_log_softmax(x_tr.reshape(flat_shape), -1, log=log)
+            y_flat = _softmax_or_log_softmax(
+                x_tr.reshape(flat_shape), -1, log=log
+            )
             y_tr = y_flat.reshape(x_tr.shape)
         inv_perm = [perm.index(i) for i in range(len(perm))]
         return numpy_ops.transpose(y_tr, inv_perm)
 
     if axis is None:
         if x_t.ndim == 0:
-            return numpy_ops.zeros_like(x_t) if log else numpy_ops.ones_like(x_t)
+            return (
+                numpy_ops.zeros_like(x_t) if log else numpy_ops.ones_like(x_t)
+            )
         if tracing.is_symbolic(x_t):
             flat = numpy_ops.reshape(x_t, (-1,))
             out = _activation(op_name, flat, axis=0)
@@ -391,9 +412,9 @@ def gelu(x, approximate=True):
     if approximate:
         c = np.array(np.sqrt(2.0 / np.pi), dtype=work_dt)
         k = np.array(0.044715, dtype=work_dt)
-        return (x_w * half * (one + np.tanh(c * (x_w + k * x_w * x_w * x_w)))).astype(
-            x_t.dtype, copy=False
-        )
+        return (
+            x_w * half * (one + np.tanh(c * (x_w + k * x_w * x_w * x_w)))
+        ).astype(x_t.dtype, copy=False)
     inv_sqrt2 = np.array(1.0 / np.sqrt(2.0), dtype=work_dt)
     erf_val = scipy.special.erf(x_w * inv_sqrt2).astype(work_dt)
     return (x_w * half * (one + erf_val)).astype(x_t.dtype, copy=False)
@@ -430,7 +451,10 @@ def one_hot(x, num_classes, axis=-1, dtype=None, sparse=False):
                 return numpy_ops.zeros(rt_dims, dtype=out_dtype)
             return tracing.emit(
                 "Expand",
-                [tracing.constant(0, out_dtype), tracing.constant(rt_dims, "int64")],
+                [
+                    tracing.constant(0, out_dtype),
+                    tracing.constant(rt_dims, "int64"),
+                ],
                 tracing.ONNXKerasTensor(out_shape, out_dtype),
             )
         idx = tracing.as_input(x_t, "int64")
@@ -580,7 +604,9 @@ def _pad_dynamic_same(x_nc, k_spatial, strides, dilations, constant_value=None):
     )
 
 
-def _eager_conv_nc(x_nc, w_oik, strides, pads_begin, pads_end, dilations, groups):
+def _eager_conv_nc(
+    x_nc, w_oik, strides, pads_begin, pads_end, dilations, groups
+):
     n_spatial = x_nc.ndim - 2
     b, c_in = x_nc.shape[:2]
     c_out = w_oik.shape[0]
@@ -622,12 +648,12 @@ def _eager_conv_nc(x_nc, w_oik, strides, pads_begin, pads_end, dilations, groups
     )
     c_per_g = c_in // groups
     o_per_g = c_out // groups
-    win_g = win.reshape(
-        (b, groups, c_per_g, *out_spatial, *k_shape)
-    ).astype(work_dtype, copy=False)
-    w_g = w_oik.reshape(
-        (groups, o_per_g, c_per_g, *k_shape)
-    ).astype(work_dtype, copy=False)
+    win_g = win.reshape((b, groups, c_per_g, *out_spatial, *k_shape)).astype(
+        work_dtype, copy=False
+    )
+    w_g = w_oik.reshape((groups, o_per_g, c_per_g, *k_shape)).astype(
+        work_dtype, copy=False
+    )
 
     sp_letters = "xyz"[:n_spatial]
     k_letters = "uvw"[:n_spatial]
@@ -650,8 +676,16 @@ def conv(
         raise ValueError(
             f"`padding` must be 'valid' or 'same', received {padding!r}."
         )
-    x_t = inputs if tracing.is_symbolic(inputs) else core.convert_to_tensor(inputs)
-    k_t = kernel if tracing.is_symbolic(kernel) else core.convert_to_tensor(kernel)
+    x_t = (
+        inputs
+        if tracing.is_symbolic(inputs)
+        else core.convert_to_tensor(inputs)
+    )
+    k_t = (
+        kernel
+        if tracing.is_symbolic(kernel)
+        else core.convert_to_tensor(kernel)
+    )
     _check_spatial_rank(x_t.ndim, "conv")
     if k_t.ndim != x_t.ndim:
         raise ValueError(
@@ -695,7 +729,9 @@ def conv(
         dilations_t,
     )
     in_sp = x_t.shape[1:-1] if data_format == "channels_last" else x_t.shape[2:]
-    out_sp = out_shape[1:-1] if data_format == "channels_last" else out_shape[2:]
+    out_sp = (
+        out_shape[1:-1] if data_format == "channels_last" else out_shape[2:]
+    )
     _validate_non_empty_spatial(in_sp, out_sp, "conv")
 
     out_dtype = numpy_ops._promote(x_t, k_t)
@@ -752,7 +788,9 @@ def conv(
     if padding == "valid":
         pb = pe = (0,) * n_spatial
     else:
-        pb, pe = _same_pads_static(x_nc.shape[2:], k_t.shape[:-2], strides_t, dilations_t)
+        pb, pe = _same_pads_static(
+            x_nc.shape[2:], k_t.shape[:-2], strides_t, dilations_t
+        )
     y_nc = _eager_conv_nc(x_nc, w_oik, strides_t, pb, pe, dilations_t, groups)
     return _from_channels_first(y_nc, data_format)
 
@@ -766,8 +804,16 @@ def depthwise_conv(
     dilation_rate=1,
 ):
     data_format = standardize_data_format(data_format)
-    x_t = inputs if tracing.is_symbolic(inputs) else core.convert_to_tensor(inputs)
-    k_t = kernel if tracing.is_symbolic(kernel) else core.convert_to_tensor(kernel)
+    x_t = (
+        inputs
+        if tracing.is_symbolic(inputs)
+        else core.convert_to_tensor(inputs)
+    )
+    k_t = (
+        kernel
+        if tracing.is_symbolic(kernel)
+        else core.convert_to_tensor(kernel)
+    )
     _check_spatial_rank(x_t.ndim, "depthwise_conv")
     if k_t.ndim != x_t.ndim:
         raise ValueError(
@@ -838,8 +884,16 @@ def conv_transpose(
         raise ValueError(
             f"`padding` must be 'valid' or 'same', received {padding!r}."
         )
-    x_t = inputs if tracing.is_symbolic(inputs) else core.convert_to_tensor(inputs)
-    k_t = kernel if tracing.is_symbolic(kernel) else core.convert_to_tensor(kernel)
+    x_t = (
+        inputs
+        if tracing.is_symbolic(inputs)
+        else core.convert_to_tensor(inputs)
+    )
+    k_t = (
+        kernel
+        if tracing.is_symbolic(kernel)
+        else core.convert_to_tensor(kernel)
+    )
     _check_spatial_rank(x_t.ndim, "conv_transpose")
     if k_t.ndim != x_t.ndim:
         raise ValueError(
@@ -881,7 +935,9 @@ def conv_transpose(
         dilations_t,
     )
     in_sp = x_t.shape[1:-1] if data_format == "channels_last" else x_t.shape[2:]
-    out_sp = out_shape[1:-1] if data_format == "channels_last" else out_shape[2:]
+    out_sp = (
+        out_shape[1:-1] if data_format == "channels_last" else out_shape[2:]
+    )
     _validate_non_empty_spatial(in_sp, out_sp, "conv_transpose")
 
     out_dtype = numpy_ops._promote(x_t, k_t)
@@ -919,8 +975,7 @@ def conv_transpose(
                 extra_right.append(-ce - op)
 
         ct_sp = [
-            None if s is None else s - er
-            for s, er in zip(out_sp, extra_right)
+            None if s is None else s - er for s, er in zip(out_sp, extra_right)
         ]
         y_nc = tracing.emit(
             "ConvTranspose",
@@ -970,7 +1025,11 @@ def _pool(inputs, pool_size, strides, padding, data_format, mode):
     x_t = (
         _promote_float_input(inputs)
         if mode == "avg"
-        else (inputs if tracing.is_symbolic(inputs) else core.convert_to_tensor(inputs))
+        else (
+            inputs
+            if tracing.is_symbolic(inputs)
+            else core.convert_to_tensor(inputs)
+        )
     )
     _check_spatial_rank(x_t.ndim, op_label)
     n_spatial = x_t.ndim - 2
@@ -984,7 +1043,9 @@ def _pool(inputs, pool_size, strides, padding, data_format, mode):
         x_t.shape, pool_t, strides_t, padding, data_format
     )
     in_sp = x_t.shape[1:-1] if data_format == "channels_last" else x_t.shape[2:]
-    out_sp = out_shape[1:-1] if data_format == "channels_last" else out_shape[2:]
+    out_sp = (
+        out_shape[1:-1] if data_format == "channels_last" else out_shape[2:]
+    )
     _validate_non_empty_spatial(in_sp, out_sp, op_label)
     x_dtype = standardize_dtype(x_t.dtype)
 
@@ -1049,7 +1110,9 @@ def _pool(inputs, pool_size, strides, padding, data_format, mode):
             work_dtype = (
                 "float32" if x_dtype in ("float16", "bfloat16") else x_dtype
             )
-            x_work = core.cast(x_nc, work_dtype) if work_dtype != x_dtype else x_nc
+            x_work = (
+                core.cast(x_nc, work_dtype) if work_dtype != x_dtype else x_nc
+            )
             x_pad = _pad_dynamic_same(
                 x_work, pool_t, strides_t, (1,) * n_spatial
             )
@@ -1083,14 +1146,18 @@ def _pool(inputs, pool_size, strides, padding, data_format, mode):
     if padding == "valid":
         pb = pe = (0,) * n_spatial
     else:
-        pb, pe = _same_pads_static(x_nc.shape[2:], pool_t, strides_t, (1,) * n_spatial)
+        pb, pe = _same_pads_static(
+            x_nc.shape[2:], pool_t, strides_t, (1,) * n_spatial
+        )
     if b == 0 or ch == 0 or any(s == 0 for s in out_sp):
         y_nc = np.zeros((b, ch, *out_sp), dtype=x_nc.dtype)
         return _from_channels_first(y_nc, data_format)
 
     sp_axes = tuple(range(2, 2 + n_spatial))
     win_axes = tuple(range(2 + n_spatial, 2 + 2 * n_spatial))
-    slices = [slice(None), slice(None)] + [slice(None, None, s) for s in strides_t]
+    slices = [slice(None), slice(None)] + [
+        slice(None, None, s) for s in strides_t
+    ]
 
     if mode == "max":
         fill = (
@@ -1100,12 +1167,14 @@ def _pool(inputs, pool_size, strides, padding, data_format, mode):
         )
         if any(pb) or any(pe):
             pad_spec = [(0, 0), (0, 0)] + list(zip(pb, pe))
-            x_pad = np.pad(x_nc, pad_spec, mode="constant", constant_values=fill)
+            x_pad = np.pad(
+                x_nc, pad_spec, mode="constant", constant_values=fill
+            )
         else:
             x_pad = x_nc
-        win = np.lib.stride_tricks.sliding_window_view(x_pad, pool_t, axis=sp_axes)[
-            tuple(slices)
-        ]
+        win = np.lib.stride_tricks.sliding_window_view(
+            x_pad, pool_t, axis=sp_axes
+        )[tuple(slices)]
         y_nc = np.max(win, axis=win_axes)
     else:
         work_dtype = (
@@ -1116,18 +1185,22 @@ def _pool(inputs, pool_size, strides, padding, data_format, mode):
         x_work = x_nc.astype(work_dtype, copy=False)
         if any(pb) or any(pe):
             pad_spec = [(0, 0), (0, 0)] + list(zip(pb, pe))
-            x_pad = np.pad(x_work, pad_spec, mode="constant", constant_values=0.0)
+            x_pad = np.pad(
+                x_work, pad_spec, mode="constant", constant_values=0.0
+            )
             mask = np.ones((1, 1, *x_nc.shape[2:]), dtype=work_dtype)
-            mask_pad = np.pad(mask, pad_spec, mode="constant", constant_values=0.0)
+            mask_pad = np.pad(
+                mask, pad_spec, mode="constant", constant_values=0.0
+            )
             win = np.lib.stride_tricks.sliding_window_view(
                 x_pad, pool_t, axis=sp_axes
             )[tuple(slices)]
             cnt = np.lib.stride_tricks.sliding_window_view(
                 mask_pad, pool_t, axis=sp_axes
             )[tuple(slices)]
-            y_nc = (np.sum(win, axis=win_axes) / np.sum(cnt, axis=win_axes)).astype(
-                x_nc.dtype, copy=False
-            )
+            y_nc = (
+                np.sum(win, axis=win_axes) / np.sum(cnt, axis=win_axes)
+            ).astype(x_nc.dtype, copy=False)
         else:
             win = np.lib.stride_tricks.sliding_window_view(
                 x_work, pool_t, axis=sp_axes
@@ -1136,7 +1209,9 @@ def _pool(inputs, pool_size, strides, padding, data_format, mode):
     return _from_channels_first(y_nc, data_format)
 
 
-def max_pool(inputs, pool_size, strides=None, padding="valid", data_format=None):
+def max_pool(
+    inputs, pool_size, strides=None, padding="valid", data_format=None
+):
     return _pool(inputs, pool_size, strides, padding, data_format, mode="max")
 
 
@@ -1169,7 +1244,9 @@ def moments(x, axes, keepdims=False, synchronized=False):
 def _can_fuse_last_axis_param(param, last_dim):
     if param is None:
         return True
-    p_shape = param.shape if tracing.is_symbolic(param) else np.asarray(param).shape
+    p_shape = (
+        param.shape if tracing.is_symbolic(param) else np.asarray(param).shape
+    )
     if len(p_shape) == 0 or p_shape[-1] is None:
         return False
     if any(d != 1 for d in p_shape[:-1]):
@@ -1195,7 +1272,9 @@ def layer_normalization(
                 else np.asarray(beta, dtype=compute_dtype)
             )
             out = out + b_w
-        return out if compute_dtype == orig_dtype else core.cast(out, orig_dtype)
+        return (
+            out if compute_dtype == orig_dtype else core.cast(out, orig_dtype)
+        )
 
     raw_axes = [axis] if isinstance(axis, (int, np.integer)) else list(axis)
     norm_axes = sorted({canonicalize_axis(int(a), x_w.ndim) for a in raw_axes})
@@ -1238,7 +1317,9 @@ def layer_normalization(
             axis=-1,
             epsilon=eps,
         )
-        return out if compute_dtype == orig_dtype else core.cast(out, orig_dtype)
+        return (
+            out if compute_dtype == orig_dtype else core.cast(out, orig_dtype)
+        )
 
     def _broadcast_param(param):
         if param is None:
@@ -1274,7 +1355,9 @@ def layer_normalization(
         out = numpy_ops.multiply(x_w, inv)
         if g_w is not None:
             out = numpy_ops.multiply(out, g_w)
-        return out if compute_dtype == orig_dtype else core.cast(out, orig_dtype)
+        return (
+            out if compute_dtype == orig_dtype else core.cast(out, orig_dtype)
+        )
 
     if g_w is not None:
         inv = numpy_ops.multiply(inv, g_w)
@@ -1328,9 +1411,13 @@ def batch_normalization(
     ):
         if vec is None:
             continue
-        v_shape = vec.shape if tracing.is_symbolic(vec) else np.asarray(vec).shape
+        v_shape = (
+            vec.shape if tracing.is_symbolic(vec) else np.asarray(vec).shape
+        )
         if len(v_shape) != 1 or (
-            ch_dim is not None and v_shape[0] is not None and v_shape[0] != ch_dim
+            ch_dim is not None
+            and v_shape[0] is not None
+            and v_shape[0] != ch_dim
         ):
             raise ValueError(
                 f"Argument `{name}` must be a 1D vector of length "
@@ -1395,7 +1482,9 @@ def batch_normalization(
             out = numpy_ops.transpose(y_nc, inv_perm)
         else:
             out = y_nc
-        return out if compute_dtype == orig_dtype else core.cast(out, orig_dtype)
+        return (
+            out if compute_dtype == orig_dtype else core.cast(out, orig_dtype)
+        )
 
     x_w = x_t.astype(compute_dtype, copy=False)
     b_shape = [1] * x_w.ndim
@@ -1459,7 +1548,11 @@ def dot_product_attention(
         )
     n_heads = q.shape[2]
     kv_heads = k.shape[2]
-    if kv_heads is not None and v.shape[2] is not None and kv_heads != v.shape[2]:
+    if (
+        kv_heads is not None
+        and v.shape[2] is not None
+        and kv_heads != v.shape[2]
+    ):
         raise ValueError(
             "`key` and `value` must have the same number of KV heads, "
             f"got {kv_heads} vs {v.shape[2]}."
@@ -1551,7 +1644,11 @@ def dot_product_attention(
 
 
 def categorical_crossentropy(target, output, from_logits=False, axis=-1):
-    t = target if tracing.is_symbolic(target) else core.convert_to_tensor(target)
+    t = (
+        target
+        if tracing.is_symbolic(target)
+        else core.convert_to_tensor(target)
+    )
     o = _promote_float_input(output)
     if len(t.shape) != len(o.shape) or any(
         d1 is not None and d2 is not None and d1 != d2
@@ -1585,7 +1682,11 @@ def categorical_crossentropy(target, output, from_logits=False, axis=-1):
 
 
 def sparse_categorical_crossentropy(target, output, from_logits=False, axis=-1):
-    t = target if tracing.is_symbolic(target) else core.convert_to_tensor(target)
+    t = (
+        target
+        if tracing.is_symbolic(target)
+        else core.convert_to_tensor(target)
+    )
     o = _promote_float_input(output)
     if len(o.shape) < 1:
         raise ValueError(
@@ -1712,17 +1813,25 @@ def sparsemax(x, axis=-1):
         ),
         k,
     )
-    return core.cast(numpy_ops.maximum(numpy_ops.subtract(logits, tau), 0.0), out_dt)
+    return core.cast(
+        numpy_ops.maximum(numpy_ops.subtract(logits, tau), 0.0), out_dt
+    )
 
 
-def multi_hot(inputs, num_classes=None, axis=-1, dtype=None, sparse=False, **kwargs):
+def multi_hot(
+    inputs, num_classes=None, axis=-1, dtype=None, sparse=False, **kwargs
+):
     if sparse:
         raise ValueError(
             "Sparse tensors are not supported by the ONNX Runtime backend."
         )
     if num_classes is None:
         num_classes = kwargs.get("depth")
-    x_t = inputs if tracing.is_symbolic(inputs) else core.convert_to_tensor(inputs)
+    x_t = (
+        inputs
+        if tracing.is_symbolic(inputs)
+        else core.convert_to_tensor(inputs)
+    )
     out_dt = core.cap_to_32bit(dtype or floatx())
     red_axis = 1 if len(x_t.shape) > 1 else 0
     oh = one_hot(core.cast(x_t, "int32"), num_classes, axis=axis, dtype=out_dt)
@@ -1744,7 +1853,9 @@ def psnr(x1, x2, max_val):
     diff = numpy_ops.subtract(core.cast(a, w_dt), core.cast(b, w_dt))
     mse = numpy_ops.mean(numpy_ops.square(diff))
     mv = core.cast(
-        max_val if tracing.is_symbolic(max_val) else core.convert_to_tensor(max_val),
+        max_val
+        if tracing.is_symbolic(max_val)
+        else core.convert_to_tensor(max_val),
         w_dt,
     )
     res = numpy_ops.subtract(
@@ -1799,8 +1910,12 @@ def space_to_depth(x, block_size, data_format="channels_last"):
     sh = core.shape(t)
     if data_format == "channels_last":
         n, h, w, c = sh
-        new_h = numpy_ops.floor_divide(h, bs) if tracing.is_symbolic(h) else h // bs
-        new_w = numpy_ops.floor_divide(w, bs) if tracing.is_symbolic(w) else w // bs
+        new_h = (
+            numpy_ops.floor_divide(h, bs) if tracing.is_symbolic(h) else h // bs
+        )
+        new_w = (
+            numpy_ops.floor_divide(w, bs) if tracing.is_symbolic(w) else w // bs
+        )
         new_c = (
             numpy_ops.multiply(c, bs * bs)
             if tracing.is_symbolic(c)
@@ -1826,7 +1941,11 @@ def unfold(input, kernel_size, dilation=1, padding=0, stride=1):
     """Sliding local blocks of an NCHW tensor, as `(N, C * kH * kW, L)`."""
 
     def _pair(val):
-        return (int(val), int(val)) if isinstance(val, int) else (int(val[0]), int(val[1]))
+        return (
+            (int(val), int(val))
+            if isinstance(val, int)
+            else (int(val[0]), int(val[1]))
+        )
 
     kH, kW = _pair(kernel_size)
     dH, dW = _pair(dilation)
@@ -1834,7 +1953,9 @@ def unfold(input, kernel_size, dilation=1, padding=0, stride=1):
     sH, sW = _pair(stride)
     t = input if tracing.is_symbolic(input) else core.convert_to_tensor(input)
     if len(t.shape) != 4:
-        raise ValueError(f"Input must be a 4D tensor. Received: shape={t.shape}")
+        raise ValueError(
+            f"Input must be a 4D tensor. Received: shape={t.shape}"
+        )
     if t.shape[2] is None or t.shape[3] is None:
         raise NotImplementedError(
             "`unfold` with dynamic spatial dimensions is not implemented for "
@@ -1867,7 +1988,11 @@ def unfold(input, kernel_size, dilation=1, padding=0, stride=1):
 
 def fold(x, output_size, kernel_size, dilation=1, padding=0, stride=1):
     def _pair(val):
-        return (int(val), int(val)) if isinstance(val, int) else (int(val[0]), int(val[1]))
+        return (
+            (int(val), int(val))
+            if isinstance(val, int)
+            else (int(val[0]), int(val[1]))
+        )
 
     oH, oW = _pair(output_size)
     kH, kW = _pair(kernel_size)
@@ -1876,7 +2001,9 @@ def fold(x, output_size, kernel_size, dilation=1, padding=0, stride=1):
     sH, sW = _pair(stride)
     t = x if tracing.is_symbolic(x) else core.convert_to_tensor(x)
     if len(t.shape) != 3:
-        raise ValueError(f"Input must be a 3D tensor. Received: shape={t.shape}")
+        raise ValueError(
+            f"Input must be a 3D tensor. Received: shape={t.shape}"
+        )
     sh = core.shape(t)
     n_b, ckk = sh[0], sh[1]
     c_out = (
@@ -1934,7 +2061,9 @@ def fold(x, output_size, kernel_size, dilation=1, padding=0, stride=1):
 
 def _adaptive_gather_indices(in_len, out_len, big_w):
     starts = np.floor((np.arange(out_len) * in_len) / out_len).astype(np.int32)
-    ends = np.ceil((np.arange(1, out_len + 1) * in_len) / out_len).astype(np.int32)
+    ends = np.ceil((np.arange(1, out_len + 1) * in_len) / out_len).astype(
+        np.int32
+    )
     is_big = (ends - starts) == big_w
     small_w = big_w - 1
     small_pool_len = in_len - small_w + 1
@@ -1960,10 +2089,18 @@ def _adaptive_pool_1d_step(x_3d, out_len, mode):
     gather_idx = _adaptive_gather_indices(in_len, out_len, big_w)
     pool_fn = average_pool if mode == "average" else max_pool
     p_small = pool_fn(
-        x_3d, pool_size=small_w, strides=1, padding="valid", data_format="channels_last"
+        x_3d,
+        pool_size=small_w,
+        strides=1,
+        padding="valid",
+        data_format="channels_last",
     )
     p_big = pool_fn(
-        x_3d, pool_size=big_w, strides=1, padding="valid", data_format="channels_last"
+        x_3d,
+        pool_size=big_w,
+        strides=1,
+        padding="valid",
+        data_format="channels_last",
     )
     combined = numpy_ops.concatenate([p_small, p_big], axis=1)
     return numpy_ops.take(combined, gather_idx, axis=1)
@@ -1971,7 +2108,11 @@ def _adaptive_pool_1d_step(x_3d, out_len, mode):
 
 def _adaptive_pool_nd(inputs, output_size, mode, data_format):
     data_format = standardize_data_format(data_format)
-    t = inputs if tracing.is_symbolic(inputs) else core.convert_to_tensor(inputs)
+    t = (
+        inputs
+        if tracing.is_symbolic(inputs)
+        else core.convert_to_tensor(inputs)
+    )
     if mode == "average":
         t = _promote_float_input(t)
     spatial_rank = len(t.shape) - 2
@@ -1996,7 +2137,9 @@ def _adaptive_pool_nd(inputs, output_size, mode, data_format):
         perm = [0, *other_sp, 1 + ax_idx, spatial_rank + 1]
         if perm != list(range(spatial_rank + 2)):
             cur = numpy_ops.transpose(cur, perm)
-        other_dims = [cur_spatial[i] for i in range(spatial_rank) if i != ax_idx]
+        other_dims = [
+            cur_spatial[i] for i in range(spatial_rank) if i != ax_idx
+        ]
         cur_3d = numpy_ops.reshape(
             cur, (-1, in_k if in_k is not None else cur_spatial[ax_idx], c_ch)
         )
@@ -2023,10 +2166,16 @@ def adaptive_max_pool(inputs, output_size, data_format=None):
 
 def ctc_loss(target, output, target_length, output_length, mask_index=0):
     t_lbl = core.cast(
-        target if tracing.is_symbolic(target) else core.convert_to_tensor(target),
+        target
+        if tracing.is_symbolic(target)
+        else core.convert_to_tensor(target),
         "int32",
     )
-    out_raw = output if tracing.is_symbolic(output) else core.convert_to_tensor(output)
+    out_raw = (
+        output
+        if tracing.is_symbolic(output)
+        else core.convert_to_tensor(output)
+    )
     t_len = core.cast(
         target_length
         if tracing.is_symbolic(target_length)
@@ -2063,9 +2212,7 @@ def ctc_loss(target, output, target_length, output_length, mask_index=0):
         core.cast(max_lbl_len, "int32"),
         core.cast(numpy_ops.sum(tgt_pad, axis=1), "int32"),
     )
-    rep_eq = core.cast(
-        numpy_ops.equal(t_lbl[:, :-1], t_lbl[:, 1:]), res_dt
-    )
+    rep_eq = core.cast(numpy_ops.equal(t_lbl[:, :-1], t_lbl[:, 1:]), res_dt)
     repeat = numpy_ops.pad(rep_eq, [(0, 0), (0, 1)])
     lp_phi = numpy_ops.transpose(
         logprobs[:, :, int(mask_index) : int(mask_index) + 1], (1, 0, 2)
@@ -2164,7 +2311,9 @@ def _ctc_beam_search_eager(
     init_paths[:, :num_init, 0] = np.where(
         max_cls == mask_idx, pad_val, max_cls
     )
-    init_scores = np.full((batch_size, 2 * beam_width), -np.inf, dtype=log_p.dtype)
+    init_scores = np.full(
+        (batch_size, 2 * beam_width), -np.inf, dtype=log_p.dtype
+    )
     init_scores[:, :num_init] = np.take_along_axis(log_p[:, 0], max_cls, axis=1)
     init_masked = init_paths[:, :, 0] == pad_val
 
@@ -2187,9 +2336,7 @@ def _ctc_beam_search_eager(
             prev_masked = np.repeat(masked, num_classes)
             tail_idx = np.argmax(paths == pad_val, axis=1)
             p_rng = np.arange(2 * beam_width * num_classes)
-            tails = np.where(
-                tail_idx == 0, pad_val, paths[p_rng, tail_idx - 1]
-            )
+            tails = np.where(tail_idx == 0, pad_val, paths[p_rng, tail_idx - 1])
             cls = np.arange(num_classes)
             cls[mask_idx] = pad_val
             cls = np.tile(cls, 2 * beam_width)
@@ -2219,7 +2366,9 @@ def _ctc_beam_search_eager(
         paths, u_inv = np.unique(paths, return_inverse=True, axis=0)
         pad_sz = (2 * num_classes * beam_width) - len(paths)
         if pad_sz > 0:
-            paths = np.pad(paths, [[0, pad_sz], [0, 0]], constant_values=pad_val)
+            paths = np.pad(
+                paths, [[0, pad_sz], [0, 0]], constant_values=pad_val
+            )
         paths = paths[: 2 * num_classes * beam_width]
         u_inv = np.reshape(u_inv, (-1,))
         scores = _merge_scores(u_inv, scores)
@@ -2249,7 +2398,11 @@ def ctc_decode(
     merge_repeated=True,
     mask_index=0,
 ):
-    inp_raw = inputs if tracing.is_symbolic(inputs) else core.convert_to_tensor(inputs)
+    inp_raw = (
+        inputs
+        if tracing.is_symbolic(inputs)
+        else core.convert_to_tensor(inputs)
+    )
     res_dt = standardize_dtype(dtypes.result_type(inp_raw.dtype, "float32"))
     inp = core.cast(inp_raw, res_dt)
     seq_lens = core.cast(

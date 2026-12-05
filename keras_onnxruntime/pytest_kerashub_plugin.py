@@ -2,8 +2,9 @@
 
 import os
 
-import keras
 import pytest
+
+import keras
 
 
 def _load_exclusions():

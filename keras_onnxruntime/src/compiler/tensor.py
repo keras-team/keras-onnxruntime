@@ -10,11 +10,12 @@ import contextlib
 import importlib
 
 import numpy as np
+from onnx import helper
+
 from keras.src.backend.common import KerasVariable
 from keras.src.backend.common import standardize_dtype
 from keras.src.backend.common.stateless_scope import get_stateless_scope
 from keras.src.backend.common.stateless_scope import in_stateless_scope
-from onnx import helper
 
 from ..tensor import _TensorOpsMixin
 from ..tensor import to_numpy_dtype
@@ -209,11 +210,15 @@ def _broadcast_int64_indices(idx_items):
         return tensors, ()
     zero_scalar = constant(0, "int64")
     zero_bcast = emit(
-        "Mul", [tensors[0], zero_scalar], ONNXKerasTensor(tensors[0].shape, "int64")
+        "Mul",
+        [tensors[0], zero_scalar],
+        ONNXKerasTensor(tensors[0].shape, "int64"),
     )
     for t in tensors[1:]:
         cur_sh = _static_broadcast_shape([zero_bcast.shape, t.shape])
-        t_zero = emit("Mul", [t, zero_scalar], ONNXKerasTensor(t.shape, "int64"))
+        t_zero = emit(
+            "Mul", [t, zero_scalar], ONNXKerasTensor(t.shape, "int64")
+        )
         zero_bcast = emit(
             "Add", [zero_bcast, t_zero], ONNXKerasTensor(cur_sh, "int64")
         )
@@ -354,7 +359,9 @@ def _getitem_symbolic(x, key):
         1 for kind, val in parsed if kind == "meta" and val is Ellipsis
     )
     if num_ellipses > 1:
-        raise ValueError(f"Slice should only have one ellipsis. Received: `{key}`")
+        raise ValueError(
+            f"Slice should only have one ellipsis. Received: `{key}`"
+        )
 
     def _axes_consumed(kind, val):
         if kind == "meta" or kind == "bool0d":
@@ -390,9 +397,7 @@ def _getitem_symbolic(x, key):
     if not has_fancy_or_bool:
         items = [v for _, v in parsed]
         if not has_symbolic_scalar:
-            spec_items = [
-                0 if is_symbolic(v) else v for v in items
-            ]
+            spec_items = [0 if is_symbolic(v) else v for v in items]
             spec = keras_spec("numpy", "GetItem", x, tuple(spec_items))
         else:
             spec = None
@@ -549,7 +554,9 @@ def _getitem_symbolic(x, key):
                         )
                     )
                 elif num_adv_raw == 1:
-                    expanded.append(("adv_bool_pack", _SymBoolMask2DPlus(nz, k_ndim)))
+                    expanded.append(
+                        ("adv_bool_pack", _SymBoolMask2DPlus(nz, k_ndim))
+                    )
                     for _ in range(k_ndim - 1):
                         expanded.append(("adv_bool_cont", None))
                 else:
@@ -594,7 +601,9 @@ def _getitem_symbolic(x, key):
             continue
         if kind == "slice":
             dim = cur.shape[in_ax]
-            if not (item.start is None and item.stop is None and item.step == 1):
+            if not (
+                item.start is None and item.stop is None and item.step == 1
+            ):
                 slice_axes.append(in_ax)
                 slice_starts.append(item.start)
                 slice_ends.append(item.stop)
@@ -812,7 +821,9 @@ def to_onnx_dtype(dtype):
 
 def constant(value, dtype):
     """A NumPy constant, ready to be used as a node input."""
-    return np.asarray(value, dtype=None if dtype is None else to_numpy_dtype(dtype))
+    return np.asarray(
+        value, dtype=None if dtype is None else to_numpy_dtype(dtype)
+    )
 
 
 def as_input(x, dtype):
@@ -838,7 +849,9 @@ def as_int64_1d(x):
         if t.shape == (1,):
             return t
         return emit(
-            "Reshape", [t, constant([1], "int64")], ONNXKerasTensor((1,), "int64")
+            "Reshape",
+            [t, constant([1], "int64")],
+            ONNXKerasTensor((1,), "int64"),
         )
     return np.asarray(t, dtype="int64").reshape((1,))
 
@@ -858,7 +871,14 @@ def as_int64_scalar(x):
 
 _FLOATS = {"float16", "float32", "float64"}
 _ALL_INTS = {
-    "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64"
+    "int8",
+    "uint8",
+    "int16",
+    "uint16",
+    "int32",
+    "uint32",
+    "int64",
+    "uint64",
 }
 _ALL_NUMERIC = _FLOATS | _ALL_INTS
 _ARITHMETIC_32_64 = _FLOATS | {"int32", "int64", "uint32", "uint64"}
@@ -1005,7 +1025,11 @@ def emit_multi(op_type, inputs, specs, outer_deps=(), **attrs):
                     for s in specs
                 ]
                 f32_outs = emit_multi(
-                    op_type, cast_inputs, f32_specs, outer_deps=outer_deps, **attrs
+                    op_type,
+                    cast_inputs,
+                    f32_specs,
+                    outer_deps=outer_deps,
+                    **attrs,
                 )
                 return [
                     emit(
@@ -1033,7 +1057,9 @@ def emit_multi(op_type, inputs, specs, outer_deps=(), **attrs):
 
 def emit(op_type, inputs, spec, outer_deps=(), **attrs):
     """Records a single-output node and returns its output tensor."""
-    return emit_multi(op_type, inputs, [spec], outer_deps=outer_deps, **attrs)[0]
+    return emit_multi(op_type, inputs, [spec], outer_deps=outer_deps, **attrs)[
+        0
+    ]
 
 
 def emit_slice(x, starts, ends, axes, spec, steps=None):
@@ -1045,7 +1071,9 @@ def emit_slice(x, starts, ends, axes, spec, steps=None):
     int64_max = np.iinfo(np.int64).max
     int64_min = np.iinfo(np.int64).min
     if not any_symbolic(starts, ends):
-        step_list = [1] * len(starts) if steps is None else [int(s) for s in steps]
+        step_list = (
+            [1] * len(starts) if steps is None else [int(s) for s in steps]
+        )
         norm_starts, norm_ends = [], []
         for start, end, step in zip(starts, ends, step_list):
             if start is None:
@@ -1059,12 +1087,16 @@ def emit_slice(x, starts, ends, axes, spec, steps=None):
         starts_in = constant(norm_starts, "int64")
         ends_in = constant(norm_ends, "int64")
     elif isinstance(starts, (list, tuple)):
-        step_list = [1] * len(starts) if steps is None else [int(s) for s in steps]
+        step_list = (
+            [1] * len(starts) if steps is None else [int(s) for s in steps]
+        )
         one_1d = constant([1], "int64")
         start_parts, end_parts = [], []
         for start, end, step in zip(starts, ends, step_list):
             if start is None:
-                start_parts.append(constant([int64_max if step < 0 else 0], "int64"))
+                start_parts.append(
+                    constant([int64_max if step < 0 else 0], "int64")
+                )
             elif is_symbolic(start):
                 start_parts.append(
                     emit(
@@ -1093,20 +1125,32 @@ def emit_slice(x, starts, ends, axes, spec, steps=None):
         starts_in = (
             start_parts[0]
             if n == 1
-            else emit("Concat", start_parts, ONNXKerasTensor((n,), "int64"), axis=0)
+            else emit(
+                "Concat", start_parts, ONNXKerasTensor((n,), "int64"), axis=0
+            )
         )
         ends_in = (
             end_parts[0]
             if n == 1
-            else emit("Concat", end_parts, ONNXKerasTensor((n,), "int64"), axis=0)
+            else emit(
+                "Concat", end_parts, ONNXKerasTensor((n,), "int64"), axis=0
+            )
         )
     else:
         starts_in = as_input(starts, "int64")
         ends_in = as_input(ends, "int64")
-    axes_in = as_input(axes, "int64") if is_symbolic(axes) else constant(axes, "int64")
+    axes_in = (
+        as_input(axes, "int64")
+        if is_symbolic(axes)
+        else constant(axes, "int64")
+    )
     inputs = [x, starts_in, ends_in, axes_in]
     if steps is not None:
-        steps_in = as_input(steps, "int64") if is_symbolic(steps) else constant(steps, "int64")
+        steps_in = (
+            as_input(steps, "int64")
+            if is_symbolic(steps)
+            else constant(steps, "int64")
+        )
         inputs.append(steps_in)
     return emit("Slice", inputs, spec)
 
@@ -1124,8 +1168,7 @@ def _uses_cuda_ep():
     except ImportError:
         return False
     return any(
-        providers._provider_name(e) == "CUDAExecutionProvider"
-        for e in resolved
+        providers._provider_name(e) == "CUDAExecutionProvider" for e in resolved
     )
 
 
@@ -1172,7 +1215,9 @@ def _emit_scatter_elements_nd(data, indices, updates, spec, reduction):
         ONNXKerasTensor((2,), "int64"),
         axis=0,
     )
-    idx_rows = emit("Reshape", [indices, pk_sh], ONNXKerasTensor((None, k_dims), "int64"))
+    idx_rows = emit(
+        "Reshape", [indices, pk_sh], ONNXKerasTensor((None, k_dims), "int64")
+    )
 
     flat_row = None
     for j in range(k_dims):
@@ -1188,10 +1233,16 @@ def _emit_scatter_elements_nd(data, indices, updates, spec, reduction):
             ONNXKerasTensor((None,), "int64"),
             axis=1,
         )
-        is_neg = emit("Less", [col_j, zero_i64], ONNXKerasTensor((None,), "bool"))
+        is_neg = emit(
+            "Less", [col_j, zero_i64], ONNXKerasTensor((None,), "bool")
+        )
         norm_col = emit(
             "Where",
-            [is_neg, emit("Add", [col_j, dim_j], ONNXKerasTensor((None,), "int64")), col_j],
+            [
+                is_neg,
+                emit("Add", [col_j, dim_j], ONNXKerasTensor((None,), "int64")),
+                col_j,
+            ],
             ONNXKerasTensor((None,), "int64"),
         )
         flat_row = (
@@ -1200,7 +1251,11 @@ def _emit_scatter_elements_nd(data, indices, updates, spec, reduction):
             else emit(
                 "Add",
                 [
-                    emit("Mul", [flat_row, dim_j], ONNXKerasTensor((None,), "int64")),
+                    emit(
+                        "Mul",
+                        [flat_row, dim_j],
+                        ONNXKerasTensor((None,), "int64"),
+                    ),
                     norm_col,
                 ],
                 ONNXKerasTensor((None,), "int64"),
@@ -1226,7 +1281,9 @@ def _emit_scatter_elements_nd(data, indices, updates, spec, reduction):
             return sc
         neg1 = constant([-1], "int64")
         data_flat = emit("Reshape", [data, neg1], ONNXKerasTensor((None,), dt))
-        upd_flat = emit("Reshape", [updates, neg1], ONNXKerasTensor((None,), dt))
+        upd_flat = emit(
+            "Reshape", [updates, neg1], ONNXKerasTensor((None,), dt)
+        )
         sc_flat = emit(
             "ScatterElements",
             [data_flat, flat_row, upd_flat],
@@ -1240,22 +1297,41 @@ def _emit_scatter_elements_nd(data, indices, updates, spec, reduction):
         data_sh, [0], [k_dims], [0], ONNXKerasTensor((k_dims,), "int64")
     )
     tail_slice = emit_slice(
-        data_sh, [k_dims], [r_ndim], [0], ONNXKerasTensor((r_ndim - k_dims,), "int64")
+        data_sh,
+        [k_dims],
+        [r_ndim],
+        [0],
+        ONNXKerasTensor((r_ndim - k_dims,), "int64"),
     )
     ax0 = constant([0], "int64")
     d_outer_1 = emit(
         "ReduceProd", [k_slice, ax0], ONNXKerasTensor((1,), "int64"), keepdims=1
     )
     tail_1 = emit(
-        "ReduceProd", [tail_slice, ax0], ONNXKerasTensor((1,), "int64"), keepdims=1
+        "ReduceProd",
+        [tail_slice, ax0],
+        ONNXKerasTensor((1,), "int64"),
+        keepdims=1,
     )
-    d2_sh = emit("Concat", [d_outer_1, tail_1], ONNXKerasTensor((2,), "int64"), axis=0)
-    u2_sh = emit("Concat", [p_1, tail_1], ONNXKerasTensor((2,), "int64"), axis=0)
-    i2_sh = emit("Concat", [p_1, one_i64], ONNXKerasTensor((2,), "int64"), axis=0)
+    d2_sh = emit(
+        "Concat", [d_outer_1, tail_1], ONNXKerasTensor((2,), "int64"), axis=0
+    )
+    u2_sh = emit(
+        "Concat", [p_1, tail_1], ONNXKerasTensor((2,), "int64"), axis=0
+    )
+    i2_sh = emit(
+        "Concat", [p_1, one_i64], ONNXKerasTensor((2,), "int64"), axis=0
+    )
     data_2d = emit("Reshape", [data, d2_sh], ONNXKerasTensor((None, None), dt))
-    upd_2d = emit("Reshape", [updates, u2_sh], ONNXKerasTensor((None, None), dt))
-    idx_col = emit("Reshape", [flat_row, i2_sh], ONNXKerasTensor((None, 1), "int64"))
-    idx_2d = emit("Expand", [idx_col, u2_sh], ONNXKerasTensor((None, None), "int64"))
+    upd_2d = emit(
+        "Reshape", [updates, u2_sh], ONNXKerasTensor((None, None), dt)
+    )
+    idx_col = emit(
+        "Reshape", [flat_row, i2_sh], ONNXKerasTensor((None, 1), "int64")
+    )
+    idx_2d = emit(
+        "Expand", [idx_col, u2_sh], ONNXKerasTensor((None, None), "int64")
+    )
     sc_2d = emit(
         "ScatterElements",
         [data_2d, idx_2d, upd_2d],

@@ -2,14 +2,14 @@
 
 import threading
 
-import keras
 import ml_dtypes
 import numpy as np
 import onnxruntime as ort
 import pytest
-from keras import ops
 
+import keras
 import keras_onnxruntime
+from keras import ops
 from keras_onnxruntime.src.compiler import build_session
 from keras_onnxruntime.src.compiler import placeholder
 from keras_onnxruntime.src.compiler import provider_cache_key
@@ -92,7 +92,9 @@ def test_keras_ort_providers_env_override_and_validation(monkeypatch):
         resolve_providers(available_providers=avail)
 
 
-def test_device_scope_parsing_nesting_exception_and_thread_isolation(monkeypatch):
+def test_device_scope_parsing_nesting_exception_and_thread_isolation(
+    monkeypatch,
+):
     monkeypatch.setenv("KERAS_ORT_PROVIDERS", "CUDAExecutionProvider")
     cuda_avail = [
         "CUDAExecutionProvider",
@@ -148,7 +150,10 @@ def test_device_scope_parsing_nesting_exception_and_thread_isolation(monkeypatch
         ) == ["CPUExecutionProvider"]
     with keras.device("gpu:0"):
         assert resolve_providers(
-            available_providers=["CoreMLExecutionProvider", "CPUExecutionProvider"]
+            available_providers=[
+                "CoreMLExecutionProvider",
+                "CPUExecutionProvider",
+            ]
         ) == ["CoreMLExecutionProvider", "CPUExecutionProvider"]
 
     # Single-slash TF device names and CoreML `gpu:1` fallback to CPU.
@@ -160,7 +165,10 @@ def test_device_scope_parsing_nesting_exception_and_thread_isolation(monkeypatch
     with keras.device("/GPU:1") as dev_slash_gpu:
         assert dev_slash_gpu == "gpu:1"
         assert resolve_providers(
-            available_providers=["CoreMLExecutionProvider", "CPUExecutionProvider"]
+            available_providers=[
+                "CoreMLExecutionProvider",
+                "CPUExecutionProvider",
+            ]
         ) == ["CPUExecutionProvider"]
 
     # Explicit `cuda`, `coreml`, `dml`/`directml` select that EP or raise ValueError if unavailable.
@@ -416,7 +424,11 @@ def test_trainer_and_compile_generate_cache_thread_and_exception_safety(
     class ContainerBranchModel(keras.Model):
         def call(self, inputs):
             if isinstance(inputs, TaggedBatch):
-                return inputs.arr + 1.0 if inputs.mode == "add" else inputs.arr * 3.0
+                return (
+                    inputs.arr + 1.0
+                    if inputs.mode == "add"
+                    else inputs.arr * 3.0
+                )
             if isinstance(inputs, collections.deque):
                 item = inputs[0]
                 return item["a"] + 2.0 if "a" in item else item["b"] - 2.0
@@ -426,7 +438,11 @@ def test_trainer_and_compile_generate_cache_thread_and_exception_safety(
                 if 1 in inputs:
                     return inputs[1] + 5.0
                 return inputs["nested"][0] + inputs["nested"][1][0]
-            return inputs[0] + 10.0 if isinstance(inputs, list) else inputs[0] - 10.0
+            return (
+                inputs[0] + 10.0
+                if isinstance(inputs, list)
+                else inputs[0] - 10.0
+            )
 
     cm = ContainerBranchModel()
     active_state.tag = "ep_a"
@@ -446,7 +462,9 @@ def test_trainer_and_compile_generate_cache_thread_and_exception_safety(
     np.testing.assert_allclose(cm.predict_on_batch([x]), x + 10.0, rtol=1e-6)
     np.testing.assert_allclose(cm.predict_on_batch((x,)), x - 10.0, rtol=1e-6)
     np.testing.assert_allclose(cm.predict_on_batch({1: x}), x + 5.0, rtol=1e-6)
-    np.testing.assert_allclose(cm.predict_on_batch({True: x}), x * 5.0, rtol=1e-6)
+    np.testing.assert_allclose(
+        cm.predict_on_batch({True: x}), x * 5.0, rtol=1e-6
+    )
     np.testing.assert_allclose(
         cm.predict_on_batch(collections.deque([{"a": x}])), x + 2.0, rtol=1e-6
     )
@@ -455,10 +473,14 @@ def test_trainer_and_compile_generate_cache_thread_and_exception_safety(
     )
     unhashable_meta = {"tag": [1, 2]}
     np.testing.assert_allclose(
-        cm.predict_on_batch(TaggedBatch(x, "add", unhashable_meta)), x + 1.0, rtol=1e-6
+        cm.predict_on_batch(TaggedBatch(x, "add", unhashable_meta)),
+        x + 1.0,
+        rtol=1e-6,
     )
     np.testing.assert_allclose(
-        cm.predict_on_batch(TaggedBatch(x, "mul", unhashable_meta)), x * 3.0, rtol=1e-6
+        cm.predict_on_batch(TaggedBatch(x, "mul", unhashable_meta)),
+        x * 3.0,
+        rtol=1e-6,
     )
 
     # Exception safety: if `build_session` fails on a new provider tag, cached `sess1` remains intact!
@@ -485,7 +507,9 @@ def test_trainer_and_compile_generate_cache_thread_and_exception_safety(
     barrier = threading.Barrier(2)
 
     def tagged_build(inputs, outputs, providers=None):
-        s, names = orig_build_session(inputs, outputs, providers=["CPUExecutionProvider"])
+        s, names = orig_build_session(
+            inputs, outputs, providers=["CPUExecutionProvider"]
+        )
         s._test_tag = providers[0][1]["arena_extend_strategy"]
         return s, names
 
@@ -493,11 +517,20 @@ def test_trainer_and_compile_generate_cache_thread_and_exception_safety(
     orig_run_session = run_session
 
     def spied_run_session(session, input_names, arrays):
-        exec_tags.append((threading.current_thread().name, getattr(session, "_test_tag", None)))
+        exec_tags.append(
+            (
+                threading.current_thread().name,
+                getattr(session, "_test_tag", None),
+            )
+        )
         return orig_run_session(session, input_names, arrays)
 
-    monkeypatch.setattr("keras_onnxruntime.src.trainer.build_session", tagged_build)
-    monkeypatch.setattr("keras_onnxruntime.src.trainer.run_session", spied_run_session)
+    monkeypatch.setattr(
+        "keras_onnxruntime.src.trainer.build_session", tagged_build
+    )
+    monkeypatch.setattr(
+        "keras_onnxruntime.src.trainer.run_session", spied_run_session
+    )
 
     mt_model = keras.Sequential([keras.Input((4,)), keras.layers.Dense(3)])
 
@@ -549,7 +582,9 @@ def test_trainer_and_compile_generate_cache_thread_and_exception_safety(
     "CUDAExecutionProvider" not in ort.get_available_providers(),
     reason="CUDAExecutionProvider not installed in this environment.",
 )
-def test_live_cuda_execution_provider_models_dtypes_and_device_scope(monkeypatch):
+def test_live_cuda_execution_provider_models_dtypes_and_device_scope(
+    monkeypatch,
+):
     monkeypatch.delenv("KERAS_ORT_PROVIDERS", raising=False)
     assert keras_onnxruntime.get_execution_providers() == [
         "CUDAExecutionProvider",
@@ -605,7 +640,9 @@ def test_live_cuda_execution_provider_models_dtypes_and_device_scope(monkeypatch
             )
             x_mp = x[:, :32].astype(np_dt)
             y_gpu = m_mp.predict(x_mp, verbose=0)
-            assert m_mp._ort_session.get_providers()[0] == "CUDAExecutionProvider"
+            assert (
+                m_mp._ort_session.get_providers()[0] == "CUDAExecutionProvider"
+            )
             assert y_gpu.dtype == np_dt
             with keras.device("cpu"):
                 y_cpu = m_mp.predict(x_mp, verbose=0)
@@ -672,12 +709,12 @@ def test_missing_onnxruntime_raises_install_extras_hint(monkeypatch):
     monkeypatch.setattr(providers_mod, "ort", None)
     with pytest.raises(
         ImportError,
-        match=r'keras-onnxruntime\[cpu\].*keras-onnxruntime\[gpu\]',
+        match=r"keras-onnxruntime\[cpu\].*keras-onnxruntime\[gpu\]",
     ):
         providers_mod.resolve_providers()
     with pytest.raises(
         ImportError,
-        match=r'keras-onnxruntime\[cpu\].*keras-onnxruntime\[gpu\]',
+        match=r"keras-onnxruntime\[cpu\].*keras-onnxruntime\[gpu\]",
     ):
         x = placeholder((2,), "float32")
         build_session([x], [x + 1.0])

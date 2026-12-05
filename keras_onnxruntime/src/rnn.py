@@ -76,17 +76,15 @@ def rnn(
 
     if time_steps == 0:
         sample_in = tree.map_structure(
-            lambda t: numpy_ops.zeros_like(t[:1])[0]
-            if t.shape[0] == 0
-            else t[0],
+            lambda t: (
+                numpy_ops.zeros_like(t[:1])[0] if t.shape[0] == 0 else t[0]
+            ),
             inputs,
         )
         zero_step_out, _ = step_function(sample_in, states + constants)
         last_output = tree.map_structure(numpy_ops.zeros_like, zero_step_out)
         outputs = tree.map_structure(
-            lambda o: numpy_ops.zeros(
-                (0,) + tuple(o.shape), dtype=o.dtype
-            ),
+            lambda o: numpy_ops.zeros((0,) + tuple(o.shape), dtype=o.dtype),
             last_output,
         )
         if not time_major:
@@ -109,7 +107,9 @@ def rnn(
             return seq_steps[step_idx]
 
     mask_steps = (
-        _unstack_time(mask, time_steps, go_backwards) if mask is not None else None
+        _unstack_time(mask, time_steps, go_backwards)
+        if mask is not None
+        else None
     )
 
     successive_outputs = []
@@ -134,11 +134,15 @@ def rnn(
             elif unroll:
                 fallback = tree.map_structure(numpy_ops.zeros_like, output)
             else:
-                state0 = states[-1][0] if tree.is_nested(states[0]) else states[0]
+                state0 = (
+                    states[-1][0] if tree.is_nested(states[0]) else states[0]
+                )
                 fallback = state0
 
             output = tree.map_structure(
-                lambda o, fb: numpy_ops.where(_expand_mask(valid_mask, o), o, fb),
+                lambda o, fb: numpy_ops.where(
+                    _expand_mask(valid_mask, o), o, fb
+                ),
                 output,
                 fallback,
             )

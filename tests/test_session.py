@@ -4,15 +4,15 @@ import gc
 import os
 import weakref
 
-import keras
 import ml_dtypes
 import numpy as np
 import onnx
 import pytest
-from keras import ops
 from onnx import TensorProto
 
+import keras
 import keras_onnxruntime
+from keras import ops
 from keras_onnxruntime.src.compiler import build_session
 from keras_onnxruntime.src.compiler import placeholder
 from keras_onnxruntime.src.compiler import run_session
@@ -24,7 +24,11 @@ BF16 = ml_dtypes.bfloat16
 
 
 def _uniform(*shape):
-    return np.random.default_rng(17).uniform(0.5, 1.5, size=shape).astype("float32")
+    return (
+        np.random.default_rng(17)
+        .uniform(0.5, 1.5, size=shape)
+        .astype("float32")
+    )
 
 
 def test_external_initializers_zero_copy_non_contiguous_and_readonly_weights():
@@ -69,7 +73,10 @@ def test_external_initializers_zero_copy_non_contiguous_and_readonly_weights():
     nc_model = keras.Model(inp, ops.matmul(inp, non_contig))
     x_nc = _uniform(4, 32)
     np.testing.assert_allclose(
-        nc_model.predict(x_nc, verbose=0), x_nc @ non_contig, rtol=1e-4, atol=1e-4
+        nc_model.predict(x_nc, verbose=0),
+        x_nc @ non_contig,
+        rtol=1e-4,
+        atol=1e-4,
     )
     assert not os.path.exists("in_memory_external_weights")
 
@@ -81,7 +88,9 @@ def test_external_initializers_zero_copy_non_contiguous_and_readonly_weights():
 )
 def test_over_2gb_protobuf_limit_model_predict():
     inp = keras.Input(shape=(20480,), dtype="float32")
-    dense = keras.layers.Dense(28000, use_bias=False, kernel_initializer="zeros")
+    dense = keras.layers.Dense(
+        28000, use_bias=False, kernel_initializer="zeros"
+    )
     model = keras.Model(inp, dense(inp))
 
     w = np.zeros((20480, 28000), dtype="float32")
@@ -127,7 +136,11 @@ def test_bfloat16_ortvalue_session_io_and_mixed_bfloat16_predict_evaluate():
         model = keras.Model(inp, out)
         model.compile(loss="mse", metrics=["mae"])
 
-        x_bf = np.linspace(-1.0, 1.0, 96, dtype="float32").reshape(3, 32).astype(BF16)
+        x_bf = (
+            np.linspace(-1.0, 1.0, 96, dtype="float32")
+            .reshape(3, 32)
+            .astype(BF16)
+        )
         y_bf = np.zeros((3, 4), dtype=BF16)
         pred_bf = model.predict(x_bf, verbose=0)
         eager_bf = model(x_bf, training=False)
@@ -187,7 +200,10 @@ def test_trainer_session_reuse_retrace_triggers_and_evaluate():
     np.testing.assert_allclose(r_add["out"], a + b, rtol=1e-5, atol=1e-6)
 
     empty_out = bm.predict(
-        {"x": np.zeros((0, 3), "float32"), "scale": np.zeros((0, 3), "float32")},
+        {
+            "x": np.zeros((0, 3), "float32"),
+            "scale": np.zeros((0, 3), "float32"),
+        },
         batch_size=2,
         verbose=0,
     )
@@ -239,7 +255,9 @@ def test_make_generate_function_caching_fallback_isolation_and_eviction():
 
     def vararg_step(inputs, *extra, stops=None, **kw):
         vararg_traces.append((tuple(sorted(inputs)), tuple(sorted(kw))))
-        base = inputs["a"] + extra[0] if "a" in inputs else inputs["b"] - extra[0]
+        base = (
+            inputs["a"] + extra[0] if "a" in inputs else inputs["b"] - extra[0]
+        )
         if "gain" in kw:
             base = base * kw["gain"]
         if stops and 2 in stops:
@@ -257,7 +275,9 @@ def test_make_generate_function_caching_fallback_isolation_and_eviction():
         fn_va({"a": v}, 4.0, stops={3, 2}, gain=3.0), [[28.0, 31.0]]
     )
     assert len(vararg_traces) == 1
-    np.testing.assert_allclose(fn_va({"b": v}, 1.0, stops={2, 3}), [[11.0, 12.0]])
+    np.testing.assert_allclose(
+        fn_va({"b": v}, 1.0, stops={2, 3}), [[11.0, 12.0]]
+    )
 
     # 3. Output skeleton releases ONNXKerasTensor nodes, unbuilt layers keep post-init
     # weights, and double-assign ABA invalidates cached sessions.
@@ -271,7 +291,10 @@ def test_make_generate_function_caching_fallback_isolation_and_eviction():
             return self.dense.variables
 
         def step(self, x):
-            return {"out": self.dense(x) + keras.random.uniform((1, 2), seed=None) * 0.0}
+            return {
+                "out": self.dense(x)
+                + keras.random.uniform((1, 2), seed=None) * 0.0
+            }
 
     holder = Holder()
     node_refs = []
@@ -305,7 +328,9 @@ def test_make_generate_function_caching_fallback_isolation_and_eviction():
 
     holder.run_eagerly = True
     step_ref = holder.step
-    assert keras_onnxruntime.make_generate_function(holder, step_ref) is step_ref
+    assert (
+        keras_onnxruntime.make_generate_function(holder, step_ref) is step_ref
+    )
 
 
 def test_make_generate_function_kerashub_gemma_across_dtype_policies():

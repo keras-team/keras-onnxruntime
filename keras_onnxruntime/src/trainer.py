@@ -3,6 +3,7 @@ import collections.abc
 import threading
 
 import numpy as np
+
 from keras.src import backend
 from keras.src import callbacks as callbacks_module
 from keras.src import tree
@@ -218,9 +219,7 @@ class Trainer(BaseTrainer):
         return tree.pack_sequence_as(output_structure, flat_outputs)
 
     def _symbolic_build(self, data_batch):
-        model_unbuilt = not all(
-            layer.built for layer in self._flatten_layers()
-        )
+        model_unbuilt = not all(layer.built for layer in self._flatten_layers())
         compile_metrics_unbuilt = (
             self._compile_metrics is not None
             and not self._compile_metrics.built

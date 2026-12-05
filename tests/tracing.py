@@ -2,8 +2,8 @@
 
 import numpy as np
 import onnxruntime as ort
-from keras import tree
 
+from keras import tree
 from keras_onnxruntime.src.compiler import build_model
 from keras_onnxruntime.src.compiler import placeholder
 from keras_onnxruntime.src.compiler import resolve_providers
@@ -22,7 +22,9 @@ def run_graph(inputs, outputs, arrays):
     session = ort.InferenceSession(
         model.SerializeToString(), providers=resolve_providers()
     )
-    return run_session(session, input_names, [np.asarray(a) for a in arrays]), model
+    return run_session(
+        session, input_names, [np.asarray(a) for a in arrays]
+    ), model
 
 
 def run_traced(fn, *arrays):

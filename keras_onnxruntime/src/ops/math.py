@@ -1,5 +1,6 @@
 import numpy as np
 import scipy.special
+
 from keras.src.backend.common import dtypes
 from keras.src.backend.common import standardize_dtype
 
@@ -16,7 +17,11 @@ def top_k(x, k, sorted=True, is_stable=True):
             raise ValueError(f"`k` must be non-negative, got {k_val}.")
         if x_t.ndim == 0:
             raise ValueError("`top_k` requires an input tensor with rank >= 1.")
-        if k_val is not None and x_t.shape[-1] is not None and k_val > x_t.shape[-1]:
+        if (
+            k_val is not None
+            and x_t.shape[-1] is not None
+            and k_val > x_t.shape[-1]
+        ):
             raise ValueError(
                 f"`k` ({k_val}) cannot exceed last dimension ({x_t.shape[-1]})."
             )
@@ -57,7 +62,9 @@ def top_k(x, k, sorted=True, is_stable=True):
         return sorted_values[..., :k], sorted_indices[..., :k].astype("int32")
     # Stable descending sort breaking ties toward smaller original indices,
     # matching ONNX `TopK(sorted=1)`.
-    rev_indices = np.argsort(np.flip(arr, axis=-1), axis=-1, kind="stable")[..., ::-1]
+    rev_indices = np.argsort(np.flip(arr, axis=-1), axis=-1, kind="stable")[
+        ..., ::-1
+    ]
     orig_indices = arr.shape[-1] - 1 - rev_indices
     values = np.take_along_axis(arr, orig_indices, axis=-1)
     return values[..., :k], orig_indices[..., :k].astype("int32")
@@ -88,7 +95,11 @@ def erf(x):
             "this operation is not implemented yet for that dtype in the "
             "onnxruntime backend."
         )
-    work = arr.astype(np.float32) if dt in ("bfloat16", "float16") else arr.astype(dt)
+    work = (
+        arr.astype(np.float32)
+        if dt in ("bfloat16", "float16")
+        else arr.astype(dt)
+    )
     return scipy.special.erf(work).astype(tracing.to_numpy_dtype(dt))
 
 
@@ -102,18 +113,24 @@ def logsumexp(x, axis=None, keepdims=False):
     exec_dt = np.float32 if dt == "bfloat16" else tracing.to_numpy_dtype(dt)
     return np.asarray(
         scipy.special.logsumexp(
-            arr.astype(exec_dt), axis=numpy_ops._np_axis(axis), keepdims=keepdims
+            arr.astype(exec_dt),
+            axis=numpy_ops._np_axis(axis),
+            keepdims=keepdims,
         ),
         dtype=tracing.to_numpy_dtype(dt),
     )
 
 
-def _segment_reduce(data, segment_ids, reduction, num_segments=None, sorted=False):
+def _segment_reduce(
+    data, segment_ids, reduction, num_segments=None, sorted=False
+):
     del sorted
     from keras.src.backend.common import is_float_dtype
 
     if tracing.any_symbolic(data, segment_ids, num_segments):
-        d_t = data if tracing.is_symbolic(data) else core.convert_to_tensor(data)
+        d_t = (
+            data if tracing.is_symbolic(data) else core.convert_to_tensor(data)
+        )
         orig_dt = standardize_dtype(d_t.dtype)
         is_bool = orig_dt == "bool"
         dt = "int32" if is_bool else orig_dt
@@ -156,9 +173,7 @@ def _segment_reduce(data, segment_ids, reduction, num_segments=None, sorted=Fals
         alloc_dims = [
             alloc_rt if n_seg_static is None else n_seg_static + 1,
             *[
-                d_t.shape[i]
-                if d_t.shape[i] is not None
-                else core.shape(d_t)[i]
+                d_t.shape[i] if d_t.shape[i] is not None else core.shape(d_t)[i]
                 for i in range(1, d_t.ndim)
             ],
         ]
@@ -188,9 +203,7 @@ def _segment_reduce(data, segment_ids, reduction, num_segments=None, sorted=Fals
             if tracing.is_symbolic(init_buf)
             else tracing.as_input(init_buf, dt)
         )
-        upd_sym = (
-            d_t if tracing.is_symbolic(d_t) else tracing.as_input(d_t, dt)
-        )
+        upd_sym = d_t if tracing.is_symbolic(d_t) else tracing.as_input(d_t, dt)
         scattered = tracing.emit_scatter_nd(
             init_sym,
             tracing.as_input(idx_2d, "int64"),
@@ -198,7 +211,9 @@ def _segment_reduce(data, segment_ids, reduction, num_segments=None, sorted=Fals
             tracing.ONNXKerasTensor(init_sym.shape, dt),
             reduction=reduction,
         )
-        res = scattered[: (n_seg_static if n_seg_static is not None else n_seg_rt)]
+        res = scattered[
+            : (n_seg_static if n_seg_static is not None else n_seg_rt)
+        ]
         res.shape = (n_seg_static, *d_t.shape[1:])
         if is_bool:
             res = numpy_ops.greater(res, tracing.constant(0, "int32"))
@@ -352,7 +367,9 @@ def extract_sequences(x, sequence_length, sequence_stride):
                     (*x.shape[:-1], 0, seq_len), dtype=x.dtype
                 )
             starts = np.arange(0, n_frames * stride, stride, dtype="int64")
-            idx_2d = starts[:, None] + np.arange(seq_len, dtype="int64")[None, :]
+            idx_2d = (
+                starts[:, None] + np.arange(seq_len, dtype="int64")[None, :]
+            )
             return tracing.emit(
                 "Gather",
                 [x, idx_2d],
@@ -366,7 +383,9 @@ def extract_sequences(x, sequence_length, sequence_stride):
             tracing.constant(0, "int64"),
             numpy_ops.add(
                 numpy_ops.floor_divide(
-                    numpy_ops.subtract(sig_rt, tracing.constant(seq_len, "int64")),
+                    numpy_ops.subtract(
+                        sig_rt, tracing.constant(seq_len, "int64")
+                    ),
                     tracing.constant(stride, "int64"),
                 ),
                 tracing.constant(1, "int64"),
@@ -416,8 +435,16 @@ def _unpack_complex_pair(x):
         )
     real_raw, imag_raw = x
     any_sym = tracing.any_symbolic(real_raw, imag_raw)
-    r = real_raw if tracing.is_symbolic(real_raw) else core.convert_to_tensor(real_raw)
-    im = imag_raw if tracing.is_symbolic(imag_raw) else core.convert_to_tensor(imag_raw)
+    r = (
+        real_raw
+        if tracing.is_symbolic(real_raw)
+        else core.convert_to_tensor(real_raw)
+    )
+    im = (
+        imag_raw
+        if tracing.is_symbolic(imag_raw)
+        else core.convert_to_tensor(imag_raw)
+    )
     r_dt = standardize_dtype(r.dtype)
     i_dt = standardize_dtype(im.dtype)
     if not is_float_dtype(r_dt) or not is_float_dtype(i_dt):
@@ -646,9 +673,7 @@ def irfft(x, fft_length=None):
                         idx_t, tracing.constant(req_bins - 1, "int64")
                     ),
                 )
-            im_f = numpy_ops.where(
-                zero_mask, numpy_ops.zeros_like(im_f), im_f
-            )
+            im_f = numpy_ops.where(zero_mask, numpy_ops.zeros_like(im_f), im_f)
             dft_len = tracing.constant(n_val, "int64")
             out_n = n_val
         elif in_bins is not None:
@@ -660,9 +685,7 @@ def irfft(x, fft_length=None):
             n_val = 2 * (in_bins - 1)
             idx_t = np.arange(in_bins, dtype="int64")
             zero_mask = (idx_t == 0) | (idx_t == in_bins - 1)
-            im_f = numpy_ops.where(
-                zero_mask, numpy_ops.zeros_like(im_f), im_f
-            )
+            im_f = numpy_ops.where(zero_mask, numpy_ops.zeros_like(im_f), im_f)
             dft_len = tracing.constant(n_val, "int64")
             out_n = n_val
         else:
@@ -687,9 +710,7 @@ def irfft(x, fft_length=None):
                     numpy_ops.subtract(b_rt, tracing.constant(1, "int64")),
                 ),
             )
-            im_f = numpy_ops.where(
-                zero_mask, numpy_ops.zeros_like(im_f), im_f
-            )
+            im_f = numpy_ops.where(zero_mask, numpy_ops.zeros_like(im_f), im_f)
             out_n = None
 
         ri = numpy_ops.stack([r_f, im_f], axis=-1)
@@ -744,11 +765,7 @@ def _build_stft_window(window, sequence_length, fft_length, dtype):
                 "The shape of `window` must be equal to [sequence_length]. "
                 f"Received: window shape={w_f.shape}"
             )
-        return (
-            numpy_ops.pad(w_f, [(l_pad, r_pad)])
-            if (l_pad or r_pad)
-            else w_f
-        )
+        return numpy_ops.pad(w_f, [(l_pad, r_pad)]) if (l_pad or r_pad) else w_f
     win_arr = core.convert_to_tensor(window).astype(np_dt)
     if win_arr.ndim != 1 or win_arr.shape[0] != sequence_length:
         raise ValueError(
@@ -794,9 +811,7 @@ def stft(
         frames = extract_sequences(sig, n_fft, stride)
         windowed = numpy_ops.multiply(
             frames,
-            win
-            if tracing.is_symbolic(win)
-            else tracing.constant(win, comp_dt),
+            win if tracing.is_symbolic(win) else tracing.constant(win, comp_dt),
         )
         r_out, i_out = rfft(windowed, fft_length=n_fft)
         if comp_dt != orig_dt:
@@ -867,22 +882,16 @@ def _overlap_add_symbolic(frames_3d, fft_len, stride, comp_dt):
     if m_static is not None:
         fold_blocks = m_static + nstep - 1
         x_trim = x_flat[:, : (nstep * fold_blocks * stride)]
-        x_fold = numpy_ops.reshape(
-            x_trim, (b_rt, nstep, fold_blocks * stride)
-        )
+        x_fold = numpy_ops.reshape(x_trim, (b_rt, nstep, fold_blocks * stride))
         summed = numpy_ops.sum(x_fold, axis=1)[:, :out_len_static]
         summed.shape = (b_static, out_len_static)
         return summed, out_len_static, out_len_rt
 
-    fold_blocks_rt = numpy_ops.add(
-        m_rt, tracing.constant(nstep - 1, "int64")
-    )
+    fold_blocks_rt = numpy_ops.add(m_rt, tracing.constant(nstep - 1, "int64"))
     fold_w_rt = numpy_ops.multiply(
         fold_blocks_rt, tracing.constant(stride, "int64")
     )
-    limit_rt = numpy_ops.multiply(
-        tracing.constant(nstep, "int64"), fold_w_rt
-    )
+    limit_rt = numpy_ops.multiply(tracing.constant(nstep, "int64"), fold_w_rt)
     x_trim = x_flat[:, :limit_rt]
     x_fold = numpy_ops.reshape(x_trim, (b_rt, nstep, fold_w_rt))
     summed = numpy_ops.sum(x_fold, axis=1)[:, :out_len_rt]
@@ -1089,7 +1098,11 @@ def erfc(x):
         return numpy_ops.subtract(tracing.constant(1.0, dt), erf(x_f))
     arr = numpy_ops._as_eager_tensor(x)
     dt = numpy_ops._promote(arr, force_float=True)
-    work_dt = np.float32 if dt in ("float16", "bfloat16") else tracing.to_numpy_dtype(dt)
+    work_dt = (
+        np.float32
+        if dt in ("float16", "bfloat16")
+        else tracing.to_numpy_dtype(dt)
+    )
     return scipy.special.erfc(arr.astype(work_dt)).astype(
         tracing.to_numpy_dtype(dt)
     )
@@ -1155,7 +1168,11 @@ def erfinv(x):
 
     arr = numpy_ops._as_eager_tensor(x)
     dt = numpy_ops._promote(arr, force_float=True)
-    work_dt = np.float32 if dt in ("float16", "bfloat16") else tracing.to_numpy_dtype(dt)
+    work_dt = (
+        np.float32
+        if dt in ("float16", "bfloat16")
+        else tracing.to_numpy_dtype(dt)
+    )
     return scipy.special.erfinv(arr.astype(work_dt)).astype(
         tracing.to_numpy_dtype(dt)
     )
@@ -1175,7 +1192,11 @@ def gammainc(x1, x2):
     dt = numpy_ops._promote(x1, x2, force_float=True)
     a1 = core.convert_to_tensor(x1)
     a2 = core.convert_to_tensor(x2)
-    work_dt = np.float32 if dt in ("float16", "bfloat16") else tracing.to_numpy_dtype(dt)
-    return scipy.special.gammainc(a1.astype(work_dt), a2.astype(work_dt)).astype(
-        tracing.to_numpy_dtype(dt)
+    work_dt = (
+        np.float32
+        if dt in ("float16", "bfloat16")
+        else tracing.to_numpy_dtype(dt)
     )
+    return scipy.special.gammainc(
+        a1.astype(work_dt), a2.astype(work_dt)
+    ).astype(tracing.to_numpy_dtype(dt))
