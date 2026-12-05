@@ -21,16 +21,16 @@
 ### CPU (Standalone or Notebook)
 
 ```bash
-pip install -U "keras>=3.16.0.dev0"
-pip install -U "keras-onnxruntime[cpu,kerashub] @ git+https://github.com/laxmareddyp/keras-onnxruntime.git"
+pip install -U "git+https://github.com/keras-team/keras.git"
+pip install -U "keras-onnxruntime[cpu,kerashub] @ git+https://github.com/keras-team/keras-onnxruntime.git"
 pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
 ```
 
 ### NVIDIA CUDA GPU / Google Colab
 
 ```bash
-pip install -U "keras>=3.16.0.dev0"
-pip install -U "keras-onnxruntime[gpu,kerashub] @ git+https://github.com/laxmareddyp/keras-onnxruntime.git"
+pip install -U "git+https://github.com/keras-team/keras.git"
+pip install -U "keras-onnxruntime[gpu,kerashub] @ git+https://github.com/keras-team/keras-onnxruntime.git"
 pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
 ```
 
