@@ -18,10 +18,13 @@ _ORT_INSTALL_HINT = (
 
 
 def require_onnxruntime():
-    """Returns the imported `onnxruntime` module or raises an actionable error."""
+    """Returns the imported `onnxruntime` module or raises an actionable
+    error.
+    """
     if ort is None:
         raise ImportError(_ORT_INSTALL_HINT)
     return ort
+
 
 # Auto-enabled only when a dedicated GPU wheel (`onnxruntime-gpu` or
 # `onnxruntime-directml`) is installed. `CoreMLExecutionProvider` is bundled in
@@ -49,7 +52,9 @@ def _device_stack():
 
 
 def current_device():
-    """Returns `(device_type, device_index)` for the innermost `device_scope`."""
+    """Returns `(device_type, device_index)` for the innermost
+    `device_scope`.
+    """
     stack = _device_stack()
     return stack[-1] if stack else None
 
@@ -121,7 +126,10 @@ def _with_device_id(provider_name, dev_idx):
 
 def _append_cpu_fallback(entries, available_set):
     names = {_provider_name(e) for e in entries}
-    if "CPUExecutionProvider" in available_set and "CPUExecutionProvider" not in names:
+    if (
+        "CPUExecutionProvider" in available_set
+        and "CPUExecutionProvider" not in names
+    ):
         return [*entries, "CPUExecutionProvider"]
     return list(entries)
 
@@ -200,11 +208,7 @@ def _resolve_from_device(dev_type, dev_idx, available, available_set):
             f"Device '{dev_type}' requires {target!r}, which is not available. "
             f"Available providers: {list(available)}"
         )
-    entry = (
-        target
-        if dev_type == "coreml"
-        else _with_device_id(target, dev_idx)
-    )
+    entry = target if dev_type == "coreml" else _with_device_id(target, dev_idx)
     return _append_cpu_fallback([entry], available_set)
 
 
@@ -241,7 +245,9 @@ def _maybe_preload_cuda_dlls(resolved):
         if _CUDA_DLLS_PRELOADED:
             return
         try:
-            preload = getattr(ort, "preload_dlls", None) if ort is not None else None
+            preload = (
+                getattr(ort, "preload_dlls", None) if ort is not None else None
+            )
             if callable(preload):
                 try:
                     preload()
@@ -307,7 +313,9 @@ def _cuda_tf32_flag():
 
 
 def effective_ort_providers(resolved_providers):
-    """Applies default session-level provider options (IEEE FP32 `use_tf32=0`)."""
+    """Applies default session-level provider options (IEEE FP32
+    `use_tf32=0`).
+    """
     tf32_val = _cuda_tf32_flag()
     effective = []
     for entry in resolved_providers:

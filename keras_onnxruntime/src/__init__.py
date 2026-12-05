@@ -1,5 +1,4 @@
 from keras.src.backend.common.name_scope import name_scope
-
 from keras_onnxruntime.src import ops
 from keras_onnxruntime.src import random
 from keras_onnxruntime.src import rnn

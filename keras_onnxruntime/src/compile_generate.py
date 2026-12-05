@@ -4,6 +4,7 @@ import inspect
 import threading
 
 import numpy as np
+
 from keras.src import tree
 from keras.src.backend.common import standardize_dtype
 from keras.src.backend.common.stateless_scope import StatelessScope
@@ -106,9 +107,7 @@ def _structure_signature(entry):
     if isinstance(entry, dict):
         return (
             "dict",
-            tuple(
-                (k, _structure_signature(entry[k])) for k in sorted(entry)
-            ),
+            tuple((k, _structure_signature(entry[k])) for k in sorted(entry)),
         )
     if isinstance(entry, (list, tuple)):
         return (
@@ -236,9 +235,7 @@ def make_generate_function(model, generate_step, static_argnames=()):
                     placeholders[leaf.payload]
                     if isinstance(leaf, _ArgMarker) and leaf.kind == "dyn"
                     else (
-                        leaf.payload
-                        if isinstance(leaf, _ArgMarker)
-                        else leaf
+                        leaf.payload if isinstance(leaf, _ArgMarker) else leaf
                     )
                 ),
                 entry,

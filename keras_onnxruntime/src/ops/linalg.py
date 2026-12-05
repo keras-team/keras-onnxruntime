@@ -1,5 +1,6 @@
 import numpy as np
 import scipy.linalg as sl
+
 from keras.src.backend.common import dtypes
 from keras.src.backend.common import standardize_dtype
 from keras.src.backend.common.backend_utils import standardize_axis_for_numpy
@@ -80,9 +81,11 @@ def norm(x, ord=None, axis=None, keepdims=False):
         if "int" in dt or dt == "bool":
             dt = dtypes.result_type(dt, "float32")
         x_f = core.cast(x, dt)
-        is_vec = (axis is None and x.ndim == 1) or isinstance(
-            axis, (int, np.integer)
-        ) or (isinstance(axis, (tuple, list)) and len(axis) == 1)
+        is_vec = (
+            (axis is None and x.ndim == 1)
+            or isinstance(axis, (int, np.integer))
+            or (isinstance(axis, (tuple, list)) and len(axis) == 1)
+        )
         if ord is None or (ord == 2 and is_vec) or ord == "fro":
             return numpy_ops.sqrt(
                 numpy_ops.sum(
@@ -227,7 +230,8 @@ def slogdet(x):
         m_dim, n_dim = x.shape[-2], x.shape[-1]
         if m_dim is not None and n_dim is not None and m_dim != n_dim:
             raise ValueError(
-                f"Last 2 dimensions of `slogdet` input must be square, got {x.shape}."
+                "Last 2 dimensions of `slogdet` input must be square, got "
+                f"{x.shape}."
             )
         out_dt = numpy_ops._promote(x, force_float=True)
         comp_dt = "float64" if out_dt == "float64" else "float32"
@@ -241,7 +245,8 @@ def slogdet(x):
         if n_static is None:
             if comp_dt != "float32":
                 raise NotImplementedError(
-                    "Symbolic `slogdet` with dynamic matrix dimension requires float32."
+                    "Symbolic `slogdet` with dynamic matrix dimension "
+                    "requires float32."
                 )
             d_val = tracing.emit(
                 "Det",
@@ -254,7 +259,9 @@ def slogdet(x):
             lad_out = numpy_ops.where(
                 pos,
                 numpy_ops.log(
-                    numpy_ops.where(pos, abs_d, tracing.constant(1.0, "float32"))
+                    numpy_ops.where(
+                        pos, abs_d, tracing.constant(1.0, "float32")
+                    )
                 ),
                 tracing.constant(-np.inf, "float32"),
             )
@@ -339,7 +346,9 @@ def slogdet(x):
                     numpy_ops.divide(mat[:, :, k : k + 1], safe_piv),
                     zero_c,
                 )
-                mat = numpy_ops.subtract(mat, numpy_ops.multiply(factor, piv_row))
+                mat = numpy_ops.subtract(
+                    mat, numpy_ops.multiply(factor, piv_row)
+                )
 
         s_res = (
             numpy_ops.reshape(sign_acc, rt_batch)

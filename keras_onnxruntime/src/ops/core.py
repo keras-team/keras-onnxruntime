@@ -4,6 +4,7 @@ import inspect
 import types
 
 import numpy as np
+
 from keras.src import tree
 from keras.src.backend import config
 from keras.src.backend.common import KerasVariable
@@ -57,7 +58,11 @@ def convert_to_tensor(x, dtype=None, sparse=None, ragged=None):
         val = x.value
         target_dt = cap_to_32bit(x.dtype) if dtype is None else dtype
         if tracing.is_symbolic(val):
-            return val if val.dtype == target_dt else tracing.as_input(val, target_dt)
+            return (
+                val
+                if val.dtype == target_dt
+                else tracing.as_input(val, target_dt)
+            )
         if isinstance(val, ONNXTensor):
             return (
                 val
@@ -104,7 +109,9 @@ def convert_to_tensor(x, dtype=None, sparse=None, ragged=None):
 
 def convert_to_numpy(x):
     if _is_keras_tensor(x):
-        raise ValueError("Cannot convert a symbolic KerasTensor to a numpy array.")
+        raise ValueError(
+            "Cannot convert a symbolic KerasTensor to a numpy array."
+        )
     if isinstance(x, ONNXTensor):
         return x.numpy()
     arr = np.asarray(x)
@@ -114,10 +121,10 @@ def convert_to_numpy(x):
 
 
 def is_tensor(x):
-    return (
-        isinstance(x, (ONNXTensor, tracing.ONNXKerasTensor))
-        or _is_keras_tensor(x)
-    )
+    return isinstance(
+        x, (ONNXTensor, tracing.ONNXKerasTensor)
+    ) or _is_keras_tensor(x)
+
 
 def shape(x):
     if tracing.is_symbolic(x) and None in x.shape:
@@ -126,15 +133,19 @@ def shape(x):
         dims = tracing.emit_shape(x)
         scalar = tracing.ONNXKerasTensor((), "int64")
         return tuple(
-            tracing.emit("Gather", [dims, tracing.constant(i, "int64")], scalar, axis=0)
+            tracing.emit(
+                "Gather", [dims, tracing.constant(i, "int64")], scalar, axis=0
+            )
             if dim is None
             else dim
             for i, dim in enumerate(x.shape)
         )
     return x.shape
 
+
 def cast(x, dtype):
     return convert_to_tensor(x, dtype=dtype)
+
 
 def slice(inputs, start_indices, shape):
     shape_items = (
@@ -148,7 +159,9 @@ def slice(inputs, start_indices, shape):
             None if int(size) == -1 else start + int(size)
             for start, size in zip(starts, shape_items)
         ]
-        index = tuple(builtins.slice(start, end) for start, end in zip(starts, ends))
+        index = tuple(
+            builtins.slice(start, end) for start, end in zip(starts, ends)
+        )
         return convert_to_tensor(inputs)[index]
 
     x = inputs if tracing.is_symbolic(inputs) else convert_to_tensor(inputs)
@@ -166,14 +179,18 @@ def slice(inputs, start_indices, shape):
             tracing.keras_spec("core", "Slice", x, starts, shape=tuple(sizes)),
             x.dtype,
         )
-        ends = [None if size == -1 else start + size for start, size in zip(starts, sizes)]
+        ends = [
+            None if size == -1 else start + size
+            for start, size in zip(starts, sizes)
+        ]
         return tracing.emit_slice(x, starts, ends, range(ndim), spec)
 
     from . import numpy as numpy_ops
 
     if tracing.is_symbolic(start_indices):
         if start_indices.ndim != 1 or (
-            start_indices.shape[0] is not None and start_indices.shape[0] != ndim
+            start_indices.shape[0] is not None
+            and start_indices.shape[0] != ndim
         ):
             raise ValueError(
                 "The number of dimensions in `start_indices` must match the "
@@ -202,14 +219,18 @@ def slice(inputs, start_indices, shape):
         if not tracing.is_symbolic(sz) and int(sz) == -1:
             end_parts.append(tracing.constant([int64_max], "int64"))
             final_shape.append(
-                None if (in_dim is None or tracing.is_symbolic(s)) else in_dim - int(s)
+                None
+                if (in_dim is None or tracing.is_symbolic(s))
+                else in_dim - int(s)
             )
         else:
             sz_1d = tracing.as_int64_1d(sz)
             end_parts.append(numpy_ops.add(s_1d, sz_1d))
             final_shape.append(None if tracing.is_symbolic(sz) else int(sz))
 
-    starts_t = start_parts[0] if ndim == 1 else numpy_ops.concatenate(start_parts)
+    starts_t = (
+        start_parts[0] if ndim == 1 else numpy_ops.concatenate(start_parts)
+    )
     ends_t = end_parts[0] if ndim == 1 else numpy_ops.concatenate(end_parts)
     spec = tracing.ONNXKerasTensor(final_shape, x.dtype)
     return tracing.emit_slice(x, starts_t, ends_t, range(ndim), spec)
@@ -222,7 +243,8 @@ def slice_update(inputs, start_indices, updates):
         if upd.ndim != out.ndim:
             raise ValueError(
                 "`updates` must have the same rank as `inputs`. "
-                f"Received updates.shape={upd.shape} and inputs.shape={out.shape}."
+                f"Received updates.shape={upd.shape} and "
+                f"inputs.shape={out.shape}."
             )
         starts = (
             start_indices.tolist()
@@ -238,11 +260,15 @@ def slice_update(inputs, start_indices, updates):
         for ax, (s, in_d, u_d) in enumerate(zip(starts, out.shape, upd.shape)):
             if u_d > in_d:
                 raise ValueError(
-                    f"`updates` size ({u_d}) cannot exceed `inputs` size ({in_d}) "
-                    f"along axis {ax}."
+                    f"`updates` size ({u_d}) cannot exceed `inputs` size "
+                    f"({in_d}) along axis {ax}."
                 )
             s_val = int(s) + in_d if int(s) < 0 else int(s)
-            s_clamped = 0 if in_d == 0 else builtins.min(builtins.max(0, s_val), in_d - u_d)
+            s_clamped = (
+                0
+                if in_d == 0
+                else builtins.min(builtins.max(0, s_val), in_d - u_d)
+            )
             slices.append(builtins.slice(s_clamped, s_clamped + u_d))
         out[tuple(slices)] = upd
         return out
@@ -250,12 +276,17 @@ def slice_update(inputs, start_indices, updates):
     from . import numpy as numpy_ops
 
     x_t = inputs if tracing.is_symbolic(inputs) else convert_to_tensor(inputs)
-    x_dtype = x_t.dtype if tracing.is_symbolic(x_t) else standardize_dtype(x_t.dtype)
-    u_raw = updates if tracing.is_symbolic(updates) else convert_to_tensor(updates)
+    x_dtype = (
+        x_t.dtype if tracing.is_symbolic(x_t) else standardize_dtype(x_t.dtype)
+    )
+    u_raw = (
+        updates if tracing.is_symbolic(updates) else convert_to_tensor(updates)
+    )
     if u_raw.ndim != x_t.ndim:
         raise ValueError(
             "`updates` must have the same rank as `inputs`. "
-            f"Received updates.shape={u_raw.shape} and inputs.shape={x_t.shape}."
+            f"Received updates.shape={u_raw.shape} and "
+            f"inputs.shape={x_t.shape}."
         )
     ndim = x_t.ndim
     for ax, (in_d, u_d) in enumerate(zip(x_t.shape, u_raw.shape)):
@@ -267,7 +298,8 @@ def slice_update(inputs, start_indices, updates):
 
     if tracing.is_symbolic(start_indices):
         if start_indices.ndim != 1 or (
-            start_indices.shape[0] is not None and start_indices.shape[0] != ndim
+            start_indices.shape[0] is not None
+            and start_indices.shape[0] != ndim
         ):
             raise ValueError(
                 "Length of `start_indices` must match rank of `inputs`. "
@@ -304,12 +336,16 @@ def slice_update(inputs, start_indices, updates):
         s = start_items[ax]
         in_d = cur.shape[ax]
         u_d = u_t.shape[ax]
-        cur_sym = cur if tracing.is_symbolic(cur) else tracing.constant(cur, x_dtype)
+        cur_sym = (
+            cur if tracing.is_symbolic(cur) else tracing.constant(cur, x_dtype)
+        )
 
         if not tracing.is_symbolic(s) and in_d is not None and u_d is not None:
             s_val = int(s) + in_d if int(s) < 0 else int(s)
             s_clamped = (
-                0 if in_d == 0 else builtins.min(builtins.max(0, s_val), in_d - u_d)
+                0
+                if in_d == 0
+                else builtins.min(builtins.max(0, s_val), in_d - u_d)
             )
             if s_clamped == 0 and in_d == u_d:
                 return _update_from_axis(cur, ax + 1)
@@ -573,9 +609,7 @@ def while_loop(cond, body, loop_vars, maximum_iterations=None):
             trip_count = tracing.constant(np.iinfo(np.int64).max, "int64")
         else:
             max_it = tracing.as_int64_scalar(maximum_iterations)
-            trip_count = numpy_ops.maximum(
-                tracing.constant(0, "int64"), max_it
-            )
+            trip_count = numpy_ops.maximum(tracing.constant(0, "int64"), max_it)
         with StatelessScope(), tracing.tracing_scope():
             c0_raw = cond(*init_tensors)
         c0 = numpy_ops.reshape(tracing.as_input(c0_raw, "bool"), ())
@@ -645,8 +679,16 @@ def cond(pred, true_fn, false_fn):
         # to `then_branch` and casts attached to `ev0` stay in `else_branch`.
         flat_t, flat_e, out_specs = [], [], []
         for tv_raw, ev_raw in zip(flat_t_raw, flat_e_raw):
-            tv0 = tv_raw if tracing.is_symbolic(tv_raw) else convert_to_tensor(tv_raw)
-            ev0 = ev_raw if tracing.is_symbolic(ev_raw) else convert_to_tensor(ev_raw)
+            tv0 = (
+                tv_raw
+                if tracing.is_symbolic(tv_raw)
+                else convert_to_tensor(tv_raw)
+            )
+            ev0 = (
+                ev_raw
+                if tracing.is_symbolic(ev_raw)
+                else convert_to_tensor(ev_raw)
+            )
             if len(tv0.shape) != len(ev0.shape):
                 raise ValueError(
                     "`true_fn` and `false_fn` in `cond` must return tensors "
@@ -656,8 +698,7 @@ def cond(pred, true_fn, false_fn):
             tv = tracing.as_input(tv0, dt)
             ev = tracing.as_input(ev0, dt)
             merged_shape = tuple(
-                d1 if d1 == d2 else None
-                for d1, d2 in zip(tv.shape, ev.shape)
+                d1 if d1 == d2 else None for d1, d2 in zip(tv.shape, ev.shape)
             )
             flat_t.append(tv)
             flat_e.append(ev)
@@ -733,7 +774,8 @@ def unstack(x, num=None, axis=0):
         n = x.shape[ax] if num is None else int(num)
         if n is None:
             raise NotImplementedError(
-                "Symbolic `unstack` along an axis of unknown size requires `num`."
+                "Symbolic `unstack` along an axis of unknown size requires "
+                "`num`."
             )
         if n == 0:
             return []
@@ -766,9 +808,7 @@ def fori_loop(lower, upper, body_fun, init_val):
             i_val = cast(numpy_ops.add(lo, iter_ph), "int32")
             return cond_ph, body_fun(i_val, state_val)
 
-        return _emit_loop(
-            trip_count, c0, init_tensors, _step, "fori_loop_body"
-        )
+        return _emit_loop(trip_count, c0, init_tensors, _step, "fori_loop_body")
     val = init_val
     for i in range(int(lower), int(upper)):
         val = body_fun(i, val)
@@ -847,12 +887,18 @@ def scatter_update(inputs, indices, updates, reduction=None):
     if tracing.any_symbolic(inputs, indices, updates):
         from . import numpy as numpy_ops
 
-        in_t = inputs if tracing.is_symbolic(inputs) else convert_to_tensor(inputs)
+        in_t = (
+            inputs if tracing.is_symbolic(inputs) else convert_to_tensor(inputs)
+        )
         dt = standardize_dtype(in_t.dtype)
         use_i32_bool = dt == "bool" and reduction is not None
         work_dt = "int32" if use_i32_bool else dt
         in_w = cast(in_t, work_dt) if use_i32_bool else in_t
-        data_in = in_w if tracing.is_symbolic(in_w) else tracing.as_input(in_w, work_dt)
+        data_in = (
+            in_w
+            if tracing.is_symbolic(in_w)
+            else tracing.as_input(in_w, work_dt)
+        )
         idx_in = tracing.as_input(indices, "int64")
         upd_in = tracing.as_input(updates, work_dt)
         out = tracing.emit_scatter_nd(
@@ -968,7 +1014,9 @@ def scan(f, init, xs=None, length=None, reverse=False, unroll=1):
         elem if tracing.is_symbolic(elem) else convert_to_tensor(elem)
         for elem in tree.flatten(init)
     ]
-    init_packed = _pack_carry(init_flat) if init_flat or output_is_sequence else init
+    init_packed = (
+        _pack_carry(init_flat) if init_flat or output_is_sequence else init
+    )
 
     if (
         tracing.in_tracing_scope()
@@ -982,7 +1030,14 @@ def scan(f, init, xs=None, length=None, reverse=False, unroll=1):
         )
         if not tracing.is_symbolic(n_steps) and int(n_steps) == 0:
             sample_x = (
-                _pack_in([x[0] if x.shape[0] != 0 else numpy_ops.zeros(x.shape[1:], dtype=x.dtype) for x in xs_flat])
+                _pack_in(
+                    [
+                        x[0]
+                        if x.shape[0] != 0
+                        else numpy_ops.zeros(x.shape[1:], dtype=x.dtype)
+                        for x in xs_flat
+                    ]
+                )
                 if xs_flat
                 else None
             )
@@ -992,7 +1047,8 @@ def scan(f, init, xs=None, length=None, reverse=False, unroll=1):
             )
             return init_packed, stacked_empty
 
-        # Probe one step with placeholders to discover `y` structure, shapes, and dtypes.
+        # Probe one step with placeholders to discover `y` structure, shapes,
+        # and dtypes.
         carry_kt = tree.map_structure(
             lambda t: KerasTensor(t.shape, dtype=t.dtype), init_packed
         )
@@ -1007,7 +1063,11 @@ def scan(f, init, xs=None, length=None, reverse=False, unroll=1):
         else:
             y_specs_flat = tree.flatten(y_spec_tree)
 
-        n_i32 = cast(n_steps, "int32") if tracing.is_symbolic(n_steps) else int(n_steps)
+        n_i32 = (
+            cast(n_steps, "int32")
+            if tracing.is_symbolic(n_steps)
+            else int(n_steps)
+        )
         y_bufs = [
             numpy_ops.zeros(
                 (n_i32, *[d if d is not None else 0 for d in s.shape]),
@@ -1017,18 +1077,17 @@ def scan(f, init, xs=None, length=None, reverse=False, unroll=1):
             else None
             for s in y_specs_flat
         ]
-        # If any `y` has dynamic inner dims, materialize runtime shape from a concrete step 0 probe.
+        # If any `y` has dynamic inner dims, materialize runtime shape from a
+        # concrete step 0 probe.
         if any(b is None for b in y_bufs):
-            x0 = (
-                _pack_in([x[0] for x in xs_flat])
-                if xs_flat
-                else None
-            )
+            x0 = _pack_in([x[0] for x in xs_flat]) if xs_flat else None
             with StatelessScope(), tracing.tracing_scope():
                 _, y0_sample = f(init_packed, x0)
             y0_flat = tree.flatten(y0_sample)
             y_bufs = [
-                numpy_ops.zeros((n_i32, *shape(y0_i)), dtype=standardize_dtype(y0_i.dtype))
+                numpy_ops.zeros(
+                    (n_i32, *shape(y0_i)), dtype=standardize_dtype(y0_i.dtype)
+                )
                 for y0_i in y0_flat
             ]
 
@@ -1192,7 +1251,8 @@ def associative_scan(f, elems, reverse=False, axis=0):
     if static_n is None:
         # Dynamic-length fallback via sequential scan along `axis`.
         moved = [
-            numpy_ops.moveaxis(e, ax_i, 0) for e, ax_i in zip(elems_flat, el_axes)
+            numpy_ops.moveaxis(e, ax_i, 0)
+            for e, ax_i in zip(elems_flat, el_axes)
         ]
         n_dyn = cast(shape(moved[0])[0], "int32")
 
@@ -1201,7 +1261,9 @@ def associative_scan(f, elems, reverse=False, axis=0):
             bufs = [numpy_ops.zeros_like(m) for m in moved]
             bufs = [
                 slice_update(
-                    b, [0] + [0] * (len(b.shape) - 1), numpy_ops.expand_dims(a0, 0)
+                    b,
+                    [0] + [0] * (len(b.shape) - 1),
+                    numpy_ops.expand_dims(a0, 0),
                 )
                 for b, a0 in zip(bufs, init_acc)
             ]
@@ -1284,10 +1346,14 @@ def associative_scan(f, elems, reverse=False, axis=0):
         right = [_slice_ax(e, 1, None, 2) for e in cur_elems]
         odd = _rec_scan(_combine(left, right))
         if n_cur % 2 == 0:
-            even_tail = _combine(
-                [_slice_ax(o, 0, n_cur // 2 - 1) for o in odd],
-                [_slice_ax(e, 2, None, 2) for e in cur_elems],
-            ) if n_cur > 2 else None
+            even_tail = (
+                _combine(
+                    [_slice_ax(o, 0, n_cur // 2 - 1) for o in odd],
+                    [_slice_ax(e, 2, None, 2) for e in cur_elems],
+                )
+                if n_cur > 2
+                else None
+            )
         else:
             even_tail = _combine(
                 odd, [_slice_ax(e, 2, None, 2) for e in cur_elems]
@@ -1296,9 +1362,7 @@ def associative_scan(f, elems, reverse=False, axis=0):
             _slice_ax(e, 0, 1)
             if even_tail is None
             else numpy_ops.concatenate([_slice_ax(e, 0, 1), et], axis=ax)
-            for e, et in zip(
-                cur_elems, even_tail or [None] * len(cur_elems)
-            )
+            for e, et in zip(cur_elems, even_tail or [None] * len(cur_elems))
         ]
         return [_interleave(ev, od) for ev, od in zip(even, odd)]
 
