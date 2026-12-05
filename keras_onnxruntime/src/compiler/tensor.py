@@ -70,9 +70,7 @@ class SubgraphSpec:
 
 
 def collect_subgraph_outer_deps(*subgraphs):
-    """Returns symbolic tensors from enclosing scopes referenced by
-    `subgraphs`.
-    """
+    """Returns enclosing-scope symbolic tensors referenced by `subgraphs`."""
     deps = []
     seen_dep_ids = set()
     for sg in subgraphs:
@@ -244,8 +242,9 @@ class _SymBoolMask2DPlus:
 
 
 def _getitem_symbolic(x, key):
-    """Lowers Python indexing (`int`, `slice`, `...`, `None`, fancy, bool) to
-    ONNX ops.
+    """Lowers Python indexing to ONNX ops.
+
+    Covers `int`, `slice`, `...`, `None`, fancy and bool indexing.
     """
     import builtins
 

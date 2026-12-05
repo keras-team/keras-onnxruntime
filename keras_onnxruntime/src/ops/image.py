@@ -1384,8 +1384,9 @@ def affine_transform(
 
 
 def _solve_8x8_symbolic(mat_b88, rhs_b81, comp_dt):
-    """Batched 8x8 Gauss-Jordan linear solver with partial pivoting in pure
-    ONNX ops.
+    """Batched 8x8 Gauss-Jordan linear solver in pure ONNX ops.
+
+    Uses partial pivoting.
     """
     aug = numpy_ops.concatenate([mat_b88, rhs_b81], axis=-1)
     eps = tracing.constant(1e-12, comp_dt)

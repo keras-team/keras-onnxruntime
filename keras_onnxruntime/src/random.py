@@ -33,9 +33,7 @@ def _normalize_shape(shape):
 
 
 def _mix_seed_24bit(a, b=0):
-    """Hashes integer seed state into a 24-bit exact IEEE-754 `float32`
-    integer.
-    """
+    """Hashes integer seed state into a 24-bit exact `float32` integer."""
     h = (int(a) * 0x9E3779B1 + int(b) * 0x85EBCA6B + 0xC2B2AE35) & 0xFFFFFFFF
     h ^= h >> 16
     h = (h * 0x85EBCA6B) & 0xFFFFFFFF
@@ -230,9 +228,7 @@ def uniform(shape, minval=0.0, maxval=1.0, dtype=None, seed=None):
 
 
 def _sanitize_multinomial_logits_2d(in_2d):
-    """Normalizes non-finite rows so ONNX `Multinomial` never returns OOB
-    indices.
-    """
+    """Normalizes non-finite rows so ONNX `Multinomial` returns no OOB index."""
     x = core.cast(in_2d, "float32")
     zeros = numpy_ops.zeros_like(x)
     neg_large = numpy_ops.full_like(x, -1e9)

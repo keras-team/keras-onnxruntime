@@ -556,8 +556,9 @@ def _same_pads_static(in_spatial, k_spatial, strides, dilations):
 
 
 def _pad_dynamic_same(x_nc, k_spatial, strides, dilations, constant_value=None):
-    """Pads `x_nc` `(B, C, *spatial)` symbolically for clamped
-    `padding='same'`.
+    """Pads `x_nc` symbolically for clamped `padding='same'`.
+
+    `x_nc` has shape `(B, C, *spatial)`.
     """
     dims = tracing.emit_shape(x_nc)
     zero_1d = tracing.constant([0], "int64")

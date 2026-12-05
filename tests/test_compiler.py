@@ -1,6 +1,4 @@
-"""ONNX compiler, IR topology, opset-18 dtype guardrails, and Loop/If
-subgraphs.
-"""
+"""ONNX compiler, IR topology, opset-18 dtype guardrails, Loop/If subgraphs."""
 
 import ml_dtypes
 import numpy as np
@@ -129,8 +127,9 @@ DTYPE_GUARDRAIL_OPS = {
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("name", DTYPE_GUARDRAIL_OPS)
 def test_opset18_dtype_guardrail_never_leaks_to_runtime_error(name, dtype):
-    """Unsupported dtypes raise `NotImplementedError` during tracing, never ORT
-    `Fail`.
+    """Unsupported dtypes raise `NotImplementedError` during tracing.
+
+    They never raise ORT `Fail`.
     """
     fn = DTYPE_GUARDRAIL_OPS[name]
     raw = np.arange(9).reshape(3, 3) % 3
@@ -214,9 +213,7 @@ def test_unsupported_traced_dtypes_and_arguments_name_op_and_dtype():
 
 
 def test_pad_accepts_symbolic_pad_width():
-    """A pad amount computed from a run-time shape feeds the ONNX `Pad`
-    input.
-    """
+    """Pad amount computed from a run-time shape feeds the ONNX `Pad` input."""
     x = placeholder((None, 3), "float32")
     ids = placeholder((None,), "int32")
     fixed = np.arange(6, dtype="float32").reshape(2, 3)
@@ -1629,9 +1626,7 @@ def test_pr_d_review_regressions(monkeypatch):
 
 
 def test_traced_passthrough_ops_preserve_64bit_onnx_dtype():
-    """Shape/layout/index ops must keep `int64` ONNX dtype under
-    `x64_mode='off'`.
-    """
+    """Shape/layout/index ops keep `int64` ONNX dtype under `x64_mode='off'`."""
     x_np = np.arange(1, 7, dtype="int64").reshape(2, 3)
     idx_np = np.array([[2, 0, 1], [1, 2, 0]], dtype="int64")
     cases = [

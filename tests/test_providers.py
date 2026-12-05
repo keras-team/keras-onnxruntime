@@ -1,5 +1,7 @@
-"""Execution provider discovery, KERAS_ORT_PROVIDERS, keras.device, cache
-invalidation, and GPU execution.
+"""Execution provider discovery.
+
+Also covers KERAS_ORT_PROVIDERS, keras.device, cache invalidation, and GPU
+execution.
 """
 
 import threading

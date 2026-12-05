@@ -1,4 +1,6 @@
-"""ONNX Runtime InferenceSession, zero-copy weights, bfloat16 I/O, Trainer, and
+"""ONNX Runtime InferenceSession.
+
+Also covers zero-copy weights, bfloat16 I/O, Trainer, and
 make_generate_function.
 """
 
