@@ -1,5 +1,7 @@
-"""Opt-in pytest plugin (`-p keras_onnxruntime.pytest_kerashub_plugin`) for
-running KerasHub's test suite without modifying `keras-hub`.
+"""Opt-in pytest plugin for running KerasHub's test suite.
+
+Enabled with `-p keras_onnxruntime.pytest_kerashub_plugin`, it runs the suite
+without modifying `keras-hub`.
 """
 
 import os

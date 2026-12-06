@@ -30,8 +30,8 @@ def _frozen(value, dtype):
 
 
 class Variable(KerasVariable):
-    """
-    ONNX Runtime backend implementation of Keras Variable.
+    """ONNX Runtime backend implementation of Keras Variable.
+
     It holds a read-only NumPy array that is replaced on assignment.
     """
 

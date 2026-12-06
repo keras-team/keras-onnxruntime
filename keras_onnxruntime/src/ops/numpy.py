@@ -27,8 +27,9 @@ def _operand_dtype(x):
 
 
 def _promote(*xs, force_float=False, int64_to_floatx=False):
-    """Keras promotion respecting `x64_mode` while keeping internal ONNX 64-bit
-    shape tensors.
+    """Keras promotion respecting `x64_mode`.
+
+    Internal ONNX 64-bit shape tensors are kept.
     """
     del int64_to_floatx
     if force_float and len(xs) == 1 and hasattr(xs[0], "dtype"):
@@ -936,9 +937,7 @@ def squeeze(x, axis=None):
 
 
 def _canonicalize_einsum_equation(subscripts):
-    """Materializes implicit `->` outputs and remaps labels to lowercase
-    `a..z`.
-    """
+    """Materializes implicit `->` outputs and remaps labels to `a..z`."""
     cleaned = subscripts.replace(" ", "")
     if cleaned.count("->") > 1:
         raise ValueError(f"Invalid einsum subscripts: `{subscripts}`.")
@@ -1132,8 +1131,9 @@ def _as_tensors(xs):
 
 
 def _common_dtype(xs):
-    """Dtype to join `xs` in: unchanged if they agree, else 64-bit-preserving
-    promotion.
+    """Dtype to join `xs` in.
+
+    Unchanged if they agree, else 64-bit-preserving promotion.
     """
     return _promote(*xs)
 
@@ -4496,8 +4496,9 @@ _SYMBOLIC_VIEW_FLOAT_DTYPES = ("float16", "bfloat16", "float32")
 
 
 def _float_to_uint_bits(x, dt):
-    """IEEE-754 float -> same-width unsigned integer tensor
-    (`uint16`/`uint32`).
+    """IEEE-754 float -> same-width unsigned integer tensor.
+
+    The result is `uint16` or `uint32`.
     """
     if dt == "float32":
         u_dt, exp_bias, mant_bits, exp_mask = "uint32", 127, 23, 0xFF
@@ -4584,8 +4585,9 @@ def _float_to_uint_bits(x, dt):
 
 
 def _uint_bits_to_float(u, dt):
-    """Same-width unsigned integer tensor -> IEEE-754 float
-    (`float16`/`bfloat16`/`float32`).
+    """Same-width unsigned integer tensor -> IEEE-754 float.
+
+    The result is `float16`, `bfloat16` or `float32`.
     """
     if dt == "float32":
         exp_bias, mant_bits, exp_mask, sign_bit = 127, 23, 0xFF, 0x80000000
