@@ -1719,3 +1719,231 @@ def test_binary_ops_preserve_narrow_dtype_with_python_scalars():
         keras.backend.standardize_dtype(ops.einsum("i,->i", arr_i8, 3).dtype)
         == "int8"
     )
+
+
+_INTX_ROWS = [[1, 0, 2], [0, 3, 1]]
+_INTX_BOTH = ("traced", "eager")
+# name: (fn, input dtype, placeholder shapes, feeds, paths, result dtype at
+# intx="int32", result dtype at intx="int64"). A `None` result dtype means
+# tracing must refuse the input.
+INTX_CASES = {
+    "sum_int8": (
+        lambda x: [ops.sum(x), ops.sum(x, axis=1)],
+        "int8",
+        [(2, 3)],
+        [_INTX_ROWS],
+        _INTX_BOTH,
+        "int32",
+        "int64",
+    ),
+    "prod_int16": (
+        lambda x: ops.prod(x, axis=1),
+        "int16",
+        [(2, 3)],
+        [_INTX_ROWS],
+        _INTX_BOTH,
+        "int32",
+        "int64",
+    ),
+    "sum_uint8_static_and_dynamic": (
+        lambda a, b: [ops.sum(a, axis=1), ops.sum(b)],
+        "uint8",
+        [(2, 3), (None, 3)],
+        [_INTX_ROWS, _INTX_ROWS],
+        _INTX_BOTH,
+        "uint32",
+        "uint64",
+    ),
+    "sum_uint64_refused": (
+        lambda x: ops.sum(x, axis=1),
+        "uint64",
+        [(2, 3)],
+        [_INTX_ROWS],
+        ("traced",),
+        None,
+        None,
+    ),
+    "argmax_0d_traced": (
+        ops.argmax,
+        "float32",
+        [()],
+        [3.0],
+        ("traced",),
+        "int32",
+        "int64",
+    ),
+    "argmax_flat_traced": (
+        ops.argmax,
+        "int8",
+        [(2, 3)],
+        [_INTX_ROWS],
+        ("traced",),
+        "int32",
+        "int64",
+    ),
+    "argmax_axis1_traced": (
+        lambda x: ops.argmax(x, axis=1),
+        "int32",
+        [(2, 3)],
+        [_INTX_ROWS],
+        ("traced",),
+        "int32",
+        "int64",
+    ),
+    "argmax_eager": (
+        lambda x: ops.argmax(x, axis=1),
+        "float32",
+        [(2, 3)],
+        [_INTX_ROWS],
+        ("eager",),
+        "int32",
+        "int64",
+    ),
+    "argmin_axis1": (
+        lambda x: ops.argmin(x, axis=1),
+        "float32",
+        [(2, 3)],
+        [_INTX_ROWS],
+        _INTX_BOTH,
+        "int32",
+        "int64",
+    ),
+    "argsort_traced": (
+        ops.argsort,
+        "int32",
+        [(2, 3)],
+        [_INTX_ROWS],
+        ("traced",),
+        "int32",
+        "int64",
+    ),
+    "argsort_eager": (
+        ops.argsort,
+        "int8",
+        [(2, 3)],
+        [_INTX_ROWS],
+        ("eager",),
+        "int32",
+        "int64",
+    ),
+    "count_nonzero_eager": (
+        lambda x: ops.count_nonzero(x, axis=1),
+        "int8",
+        [(2, 3)],
+        [_INTX_ROWS],
+        ("eager",),
+        "int32",
+        "int64",
+    ),
+    "count_nonzero_traced": (
+        lambda x: ops.count_nonzero(x, axis=1),
+        "int8",
+        [(2, 3)],
+        [_INTX_ROWS],
+        ("traced",),
+        "int32",
+        "int64",
+    ),
+    "trace": (
+        ops.trace,
+        "int8",
+        [(3, 3)],
+        [_INTX_ROWS + [[2, 1, 0]]],
+        _INTX_BOTH,
+        "int32",
+        "int64",
+    ),
+    # The ops below do not follow `intx` on the Keras reference backends.
+    "size_dynamic_traced": (
+        ops.size,
+        "float32",
+        [(None, 3)],
+        [_INTX_ROWS],
+        ("traced",),
+        "int32",
+        "int32",
+    ),
+    "searchsorted": (
+        ops.searchsorted,
+        "int32",
+        [(4,), (3,)],
+        [[0, 1, 1, 2], [1, 0, 2]],
+        _INTX_BOTH,
+        "int32",
+        "int32",
+    ),
+    "digitize_two_bins_and_one_bin": (
+        lambda x: [ops.digitize(x, [1, 2]), ops.digitize(x, [1])],
+        "int32",
+        [(2, 3)],
+        [_INTX_ROWS],
+        _INTX_BOTH,
+        "int32",
+        "int32",
+    ),
+    "ctc_decode_greedy_indices": (
+        lambda x: ops.ctc_decode(x, [4], strategy="greedy")[0],
+        "float32",
+        [(1, 4, 3)],
+        [[[[1, 7, 2], [6, 3, 1], [2, 2, 6], [1, 8, 1]]]],
+        _INTX_BOTH,
+        "int32",
+        "int32",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", INTX_CASES)
+def test_integer_results_follow_intx_eager_and_traced(name):
+    fn, dtype, shapes, feeds, paths, narrow_dt, wide_dt = INTX_CASES[name]
+    arrays = [np.array(feed, dtype) for feed in feeds]
+
+    def check(expected):
+        phs = [placeholder(shape, dtype) for shape in shapes]
+        if expected is None:
+            with pytest.raises(NotImplementedError, match="ReduceSum"):
+                fn(*phs)
+            return
+        traced = eager = None
+        if "traced" in paths:
+            outs = keras.tree.flatten(fn(*phs))
+            traced, _ = run_graph(phs, outs, arrays)
+            for out, got in zip(outs, traced):
+                assert keras.backend.standardize_dtype(out.dtype) == expected
+                assert keras.backend.standardize_dtype(got.dtype) == expected
+        if "eager" in paths:
+            eager = [np.asarray(e) for e in keras.tree.flatten(fn(*arrays))]
+            for exp in eager:
+                assert keras.backend.standardize_dtype(exp.dtype) == expected
+        if traced is not None and eager is not None:
+            for got, exp in zip(traced, eager):
+                np.testing.assert_array_equal(got, exp)
+
+    original = keras.config.intx()
+    try:
+        for intx, expected in (("int32", narrow_dt), ("int64", wide_dt)):
+            keras.config.set_intx(intx)
+            check(expected)
+    finally:
+        keras.config.set_intx(original)
+
+
+def test_intx_result_narrows_downstream_in_eager_but_not_traced():
+    """Characterizes today's behavior, tracked in a follow-up to issue #37.
+
+    With `intx="int64"` an eager int64 result is capped back to int32 by the
+    next op (`x64_mode="off"`), while a traced graph keeps int64.
+    """
+    x_np = np.array(_INTX_ROWS, "int32")
+    original = keras.config.intx()
+    keras.config.set_intx("int64")
+    try:
+        x = placeholder((2, 3), "int32")
+        out = ops.add(ops.argmax(x, axis=1), 1)
+        (got,), _ = run_graph([x], [out], [x_np])
+        eager = np.asarray(ops.add(ops.argmax(x_np, axis=1), 1))
+    finally:
+        keras.config.set_intx(original)
+    assert out.dtype == "int64" and got.dtype == np.int64
+    assert eager.dtype == np.int32
+    np.testing.assert_array_equal(got, eager)

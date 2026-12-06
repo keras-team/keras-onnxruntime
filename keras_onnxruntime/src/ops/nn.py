@@ -2426,7 +2426,7 @@ def ctc_decode(
             if mask_index is None
             else int(mask_index)
         )
-        indices = numpy_ops.argmax(inp, axis=-1)
+        indices = core.cast(numpy_ops.argmax(inp, axis=-1), "int32")
         scores = numpy_ops.max(inp, axis=-1)
         t_pos = numpy_ops.reshape(
             numpy_ops.arange(0, max_len, 1, dtype="int32"), (1, -1)
