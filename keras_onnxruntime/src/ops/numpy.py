@@ -105,11 +105,7 @@ def _sum_dtype(dtype, symbolic=False):
     d = standardize_dtype(dtype)
     if not symbolic:
         d = core.cap_to_32bit(d)
-    if d in ("bool", "int8", "int16"):
-        return "int32"
-    if d in ("uint8", "uint16"):
-        return "uint32"
-    return d
+    return dtypes.accumulator_dtype(d)
 
 
 _EMPTY_REDUCE_IDENTITY = {
@@ -260,6 +256,10 @@ def _reduce(
         out_dt = standardize_dtype(x.dtype)
 
     comp_dt = _reduce_compute_dtype(keras_op, out_dt)
+    if keras_op == "Sum" and out_dt == "uint64" and x.dtype != "uint64":
+        # A narrower unsigned input widened by `intx`. ReduceSum has no
+        # uint64 kernel, so sum in int64 like the other unsigned inputs.
+        comp_dt = "int64"
     supported = tracing._SUPPORTED_DTYPES.get(onnx_op)
     if (
         supported is not None
@@ -1705,7 +1705,7 @@ def std(x, axis=None, keepdims=False):
 def _arg_extreme(numpy_fn, onnx_op, x, axis=None, keepdims=False):
     if tracing.is_symbolic(x):
         if x.ndim == 0:
-            return tracing.constant(0, "int32")
+            return tracing.constant(0, config.intx())
         x_dt = standardize_dtype(x.dtype)
         if x_dt == "bool":
             x_in = core.cast(x, "uint8")
@@ -1731,7 +1731,7 @@ def _arg_extreme(numpy_fn, onnx_op, x, axis=None, keepdims=False):
                 axis=0,
                 keepdims=0,
             )
-            res = core.cast(idx64, "int32")
+            res = tracing.as_input(idx64, config.intx())
             return reshape(res, (1,) * x_in.ndim) if keepdims else res
         ax = canonicalize_axis(int(axis), x_in.ndim)
         out_shape = (
@@ -1746,7 +1746,7 @@ def _arg_extreme(numpy_fn, onnx_op, x, axis=None, keepdims=False):
             axis=ax,
             keepdims=int(bool(keepdims)),
         )
-        return core.cast(idx64, "int32")
+        return tracing.as_input(idx64, config.intx())
 
     arr = _as_eager_tensor(x)
     dt = standardize_dtype(arr.dtype)
@@ -1759,7 +1759,8 @@ def _arg_extreme(numpy_fn, onnx_op, x, axis=None, keepdims=False):
         )
         arr = np.where(neg_zero, neg_eps, arr)
     return np.asarray(
-        numpy_fn(arr, axis=_np_axis(axis), keepdims=keepdims), dtype="int32"
+        numpy_fn(arr, axis=_np_axis(axis), keepdims=keepdims),
+        dtype=config.intx(),
     )
 
 
@@ -2130,7 +2131,7 @@ def count_nonzero(x, axis=None):
         return sum(nz, axis=axis, keepdims=False)
     return np.asarray(
         np.count_nonzero(_as_eager_tensor(x), axis=_np_axis(axis)),
-        dtype="int32",
+        dtype=config.intx(),
     )
 
 
@@ -2497,7 +2498,10 @@ def size(x):
             for d in dims:
                 total *= d
             return total
-        return prod(stack([tracing.as_input(d, "int32") for d in dims], axis=0))
+        return prod(
+            stack([tracing.as_input(d, "int32") for d in dims], axis=0),
+            dtype="int32",
+        )
     return int(np.size(_as_eager_tensor(x)))
 
 
@@ -2573,9 +2577,9 @@ def argsort(x, axis=-1):
             largest=0,
             sorted=1,
         )
-        return core.cast(indices, "int32")
+        return tracing.as_input(indices, config.intx())
     arr = _as_eager_tensor(x)
-    return np.argsort(arr, axis=axis, kind="stable").astype("int32")
+    return np.argsort(arr, axis=axis, kind="stable").astype(config.intx())
 
 
 def log10(x):
@@ -3965,7 +3969,8 @@ def searchsorted(sorted_sequence, values, side="left"):
                 if side == "left"
                 else logical_or(cmp, v_nan)
             )
-        return sum(core.cast(cmp, "int32"), axis=-1)
+        cnt = sum(core.cast(cmp, "int32"), axis=-1)
+        return tracing.as_input(cnt, "int32")
     dt = _promote(seq_t, val_t)
     w_dt = "float32" if dt == "bfloat16" else dt
     return np.searchsorted(
@@ -3989,9 +3994,11 @@ def digitize(x, bins):
         b_b = reshape(bv, (1,) * xv.ndim + (-1,))
         x_e = expand_dims(xv, -1)
         inc_cnt = sum(core.cast(less_equal(b_b, x_e), "int32"), axis=-1)
+        inc_cnt = tracing.as_input(inc_cnt, "int32")
         if bv.shape[0] == 1:
             return inc_cnt
         dec_cnt = sum(core.cast(greater(b_b, x_e), "int32"), axis=-1)
+        dec_cnt = tracing.as_input(dec_cnt, "int32")
         is_dec = greater(bv[0], bv[-1])
         return where(is_dec, dec_cnt, inc_cnt)
     dt = _promote(x_t, b_t)

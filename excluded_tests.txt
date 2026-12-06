@@ -30,11 +30,7 @@ keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_true_
 keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_true_none_(none, false)_true
 keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_true_none_(none, true)_true
 keras/src/ops/nn_test.py::NNOpsCorrectnessTest::test_dot_product_attention_true_none_(true, false)_true
-keras/src/ops/numpy_test.py::ArgmaxTest::test_intx
-keras/src/ops/numpy_test.py::ArgsortTest::test_intx
 keras/src/ops/numpy_test.py::NumpyDtypeTest::test_std_complex_functional_output_dtype
-keras/src/ops/numpy_test.py::ProdTest::test_intx
-keras/src/ops/numpy_test.py::SumTest::test_intx
 keras/src/ops/operation_test.py::OperationTest::test_compute_output_spec_with_64bit_inputs
 keras/src/saving/saving_api_test.py::LoadModelTests::test_basic_load_float64
 keras/src/testing/op_test_case_test.py::CheckInputDtypesTest::test_capped_op_fails_only_in_explicit_x64
