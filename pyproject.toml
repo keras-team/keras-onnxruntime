@@ -43,23 +43,6 @@ cpu = [
 gpu = [
     "onnxruntime-gpu[cuda,cudnn]",
 ]
-dev = [
-    "pre-commit",
-    "pytest",
-    "pytest-xdist",
-    "ruff",
-]
-kerashub = [
-    "grain",
-    "huggingface_hub",
-    "kagglehub!=1.0.1",
-    "kagglesdk",
-    "regex",
-    "rich",
-    "safetensors",
-    "sentencepiece",
-    "tokenizers",
-]
 
 [tool.setuptools.packages.find]
 include = ["keras_onnxruntime*"]

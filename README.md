@@ -22,16 +22,16 @@
 
 ```bash
 pip install -U "git+https://github.com/keras-team/keras.git"
-pip install -U "keras-onnxruntime[cpu,kerashub] @ git+https://github.com/keras-team/keras-onnxruntime.git"
-pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
+pip install -U "keras-onnxruntime[cpu] @ git+https://github.com/keras-team/keras-onnxruntime.git"
+pip install -U "git+https://github.com/keras-team/keras-hub.git"
 ```
 
 ### NVIDIA CUDA GPU / Google Colab
 
 ```bash
 pip install -U "git+https://github.com/keras-team/keras.git"
-pip install -U "keras-onnxruntime[gpu,kerashub] @ git+https://github.com/keras-team/keras-onnxruntime.git"
-pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
+pip install -U "keras-onnxruntime[gpu] @ git+https://github.com/keras-team/keras-onnxruntime.git"
+pip install -U "git+https://github.com/keras-team/keras-hub.git"
 ```
 
 > **Note (Google Colab):** If `keras` was already imported in the notebook session before installing, click **Runtime -> Restart session** before running model code.
@@ -227,7 +227,8 @@ import the `keras_onnxruntime` module.
 gh repo clone <your_github_handle>/keras-onnxruntime
 cd keras-onnxruntime
 pip install -U "git+https://github.com/keras-team/keras.git"
-pip install -e ".[cpu,dev,kerashub]"
+pip install -r requirements.txt
+pip install -e .
 pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
 cd ..
 ```

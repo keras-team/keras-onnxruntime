@@ -9,6 +9,18 @@ scipy
 pytest
 pytest-xdist
 
+# KerasHub tests. keras-hub is installed with --no-deps, so that TensorFlow
+# is not pulled in.
+grain
+huggingface_hub
+kagglehub!=1.0.1
+kagglesdk
+regex
+rich
+safetensors
+sentencepiece
+tokenizers
+
 # Linting
 pre-commit
 ruff
