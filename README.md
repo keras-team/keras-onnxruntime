@@ -38,10 +38,9 @@ pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
 
 ## Configuring your backend
 
-Set `KERAS_ALLOW_UNOFFICIAL_BACKEND=1`, then select the backend either with the environment variable `KERAS_BACKEND` or in your local config file at `~/.keras/keras.json`. Example:
+Select the backend either with the environment variable `KERAS_BACKEND` or in your local config file at `~/.keras/keras.json`. Example:
 
 ```
-export KERAS_ALLOW_UNOFFICIAL_BACKEND=1
 export KERAS_BACKEND="onnxruntime"
 ```
 
@@ -50,7 +49,6 @@ In Colab, you can do:
 ```python
 import os
 
-os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
 os.environ["KERAS_BACKEND"] = "onnxruntime"
 
 import keras
@@ -77,7 +75,6 @@ and KerasHub `generate()`. `model.fit()` and `model.train_on_batch()` raise `Not
 ```python
 import os
 
-os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
 os.environ["KERAS_BACKEND"] = "onnxruntime"
 
 import keras
@@ -109,7 +106,6 @@ with keras.device("cpu"):
 ```python
 import os
 
-os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
 os.environ["KERAS_BACKEND"] = "onnxruntime"
 
 import keras_hub
@@ -133,7 +129,6 @@ print(qwen.generate("The capital of France is", max_length=32))
 ```python
 import os
 
-os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
 os.environ["KERAS_BACKEND"] = "onnxruntime"
 
 import keras_hub
@@ -165,7 +160,6 @@ print(response)
 ```python
 import os
 
-os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
 os.environ["KERAS_BACKEND"] = "onnxruntime"
 # Set KAGGLE_API_TOKEN (for KGAT_... tokens) or KAGGLE_USERNAME + KAGGLE_KEY
 # after accepting the Gemma 4 license at https://www.kaggle.com/models/keras/gemma4
@@ -245,15 +239,15 @@ the other two from the root of the `keras` and `keras-hub` checkouts.
 
 ```bash
 # 1. ONNX Runtime compiler, session, provider & KerasHub parity tests
-KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_BACKEND=onnxruntime pytest tests/
+KERAS_BACKEND=onnxruntime pytest tests/
 
 # 2. Full Keras Core test suite (run from a keras checkout)
-KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_HOME=../keras-onnxruntime/.github/workflows/config \
+KERAS_HOME=../keras-onnxruntime/.github/workflows/config \
   pytest keras -n auto --dist loadfile \
   --ignore keras/src/applications --ignore keras/src/wrappers
 
 # 3. Full KerasHub test suite (run from a keras-hub checkout)
-KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_BACKEND=onnxruntime \
+KERAS_BACKEND=onnxruntime \
   pytest keras_hub -n auto --dist loadfile \
   -p keras_onnxruntime.pytest_kerashub_plugin
 ```

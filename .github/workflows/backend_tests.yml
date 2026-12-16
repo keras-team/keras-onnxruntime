@@ -39,6 +39,5 @@ jobs:
 
       - name: Run tests
         env:
-          KERAS_ALLOW_UNOFFICIAL_BACKEND: "1"
           KERAS_BACKEND: "onnxruntime"
         run: pytest tests/

@@ -26,7 +26,6 @@ jobs:
       failed-tests: ${{ steps.summary.outputs.failed }}
 
     env:
-      KERAS_ALLOW_UNOFFICIAL_BACKEND: "1"
       KERAS_BACKEND: "onnxruntime"
 
     steps:

@@ -708,24 +708,39 @@ def test_importing_keras_onnxruntime_before_keras_avoids_circular_import():
     import subprocess
     import sys
 
-    res = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import keras_onnxruntime, keras; "
-            "assert keras.config.backend() == 'onnxruntime'; "
-            "assert isinstance(keras_onnxruntime.__version__, str)",
-        ],
-        env={
-            **os.environ,
-            "KERAS_ALLOW_UNOFFICIAL_BACKEND": "1",
-            "KERAS_BACKEND": "onnxruntime",
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res.returncode == 0, res.stderr
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k != "KERAS_ALLOW_UNOFFICIAL_BACKEND"
+    }
+    env["KERAS_BACKEND"] = "onnxruntime"
+
+    for snippet in (
+        "import sys, keras_onnxruntime; "
+        "assert 'keras' not in sys.modules; "
+        "assert 'keras_onnxruntime.src' not in sys.modules; "
+        "assert isinstance(keras_onnxruntime.__version__, str); "
+        "import keras; "
+        "assert keras.config.backend() == 'onnxruntime'",
+        "import keras_onnxruntime; "
+        "assert keras_onnxruntime.get_execution_providers(); "
+        "import keras; "
+        "assert keras.config.backend() == 'onnxruntime'",
+        "import keras_onnxruntime; "
+        "assert callable("
+        "keras_onnxruntime.make_generate_function(None, lambda x: x)"
+        "); "
+        "import keras; "
+        "assert keras.config.backend() == 'onnxruntime'",
+    ):
+        res = subprocess.run(
+            [sys.executable, "-c", snippet],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr
 
 
 def test_missing_onnxruntime_raises_install_extras_hint(monkeypatch):
