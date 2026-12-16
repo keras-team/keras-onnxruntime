@@ -15,12 +15,12 @@ import pytest
 from onnx import TensorProto
 
 import keras
-import keras_onnxruntime
 from keras import ops
 from keras_onnxruntime.src.compiler import build_session
 from keras_onnxruntime.src.compiler import placeholder
 from keras_onnxruntime.src.compiler import run_session
 from keras_onnxruntime.src.compiler.builder import _build_model
+from keras_onnxruntime.src.keras_hub import make_generate_function
 
 from .tracing import run_graph
 
@@ -249,7 +249,7 @@ def test_make_generate_function_caching_fallback_isolation_and_eviction():
         seen_batches.append(x.shape[0])
         return x + int(x.shape[0]) * scale
 
-    fn_static = keras_onnxruntime.make_generate_function(
+    fn_static = make_generate_function(
         None, static_batch_step, static_argnames=("scale",)
     )
     res_s = fn_static(np.array([[1.0, 2.0], [3.0, 4.0]], "float32"), scale=3)
@@ -271,7 +271,7 @@ def test_make_generate_function_caching_fallback_isolation_and_eviction():
             base = base + 10.0
         return base
 
-    fn_va = keras_onnxruntime.make_generate_function(
+    fn_va = make_generate_function(
         None, vararg_step, static_argnames=("stops",)
     )
     v = np.array([[2.0, 3.0]], "float32")
@@ -312,7 +312,7 @@ def test_make_generate_function_caching_fallback_isolation_and_eviction():
             node_refs.append(weakref.ref(out["out"]))
         return out
 
-    fn_h = keras_onnxruntime.make_generate_function(holder, spied_step)
+    fn_h = make_generate_function(holder, spied_step)
     x_in = np.array([[1.0, -2.0, 0.5], [0.5, 1.0, -1.0]], "float32")
     np.testing.assert_allclose(
         fn_h(x_in)["out"], np.asarray(holder.dense(x_in)), rtol=1e-5, atol=1e-5
@@ -335,9 +335,7 @@ def test_make_generate_function_caching_fallback_isolation_and_eviction():
 
     holder.run_eagerly = True
     step_ref = holder.step
-    assert (
-        keras_onnxruntime.make_generate_function(holder, step_ref) is step_ref
-    )
+    assert make_generate_function(holder, step_ref) is step_ref
 
 
 def test_make_generate_function_kerashub_gemma_across_dtype_policies():
@@ -361,7 +359,7 @@ def test_make_generate_function_kerashub_gemma_across_dtype_policies():
             )
             lm = keras_hub.models.GemmaCausalLM(backbone=bb, preprocessor=None)
             lm.compile(sampler="greedy")
-            gen_fn = keras_onnxruntime.make_generate_function(
+            gen_fn = make_generate_function(
                 lm, lm.generate_step, static_argnames=("stop_token_ids",)
             )
             batch2 = {

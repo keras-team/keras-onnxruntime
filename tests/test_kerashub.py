@@ -414,7 +414,6 @@ def test_kerashub_pluggable_backend_generate_hook_autodiscovery():
         make_pluggable_backend_generate_function,
     )
 
-    import keras_onnxruntime
     from keras.src.utils.module_utils import get_pluggable_backend_module
     from keras_onnxruntime.src import keras_hub as ort_kh_hook
 
@@ -444,7 +443,6 @@ def test_kerashub_pluggable_backend_generate_hook_autodiscovery():
     }
     out = lm.generate(prompt, stop_token_ids=None)
     assert out["token_ids"].shape == (1, 5)
-    assert keras_onnxruntime.make_generate_function is not None
 
 
 def test_kerashub_vit_score_perplexity_and_sd3_fp16_generate_parity():
