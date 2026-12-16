@@ -173,7 +173,7 @@ def install_whl(whl_fpath):
             "install",
             str(whl_fpath),
             "--force-reinstall",
-            "--no-deps",
+            "--no-dependencies",
         ],
         check=True,
     )
@@ -192,7 +192,7 @@ if __name__ == "__main__":
         help="Whether to generate nightly wheel file.",
     )
     args = parser.parse_args()
-    root = pathlib.Path(__file__).parent.resolve()
-    whl_fpath = build(root, args.nightly)
-    if whl_fpath and args.install:
-        install_whl(whl_fpath)
+    root_path = pathlib.Path(__file__).parent.resolve()
+    whl_path = build(root_path, args.nightly)
+    if whl_path and args.install:
+        install_whl(whl_path)
