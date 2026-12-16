@@ -8,7 +8,7 @@
 
 - **Dual-Mode Execution:**
   - **Eager mode** (`model(x)` / `keras.ops.*`): executes eagerly via immutable `ONNXTensor` buffers backed by NumPy/SciPy (keeping raw NumPy scalars/arrays distinct from backend tensors for nested `Layer` calls, preserving `ONNXTensor` across 0-D scalar ops, protecting variable weights as read-only, and yielding to `KerasTensor` in Functional API expressions).
-  - **Compiled ONNX mode** (`model.predict(x)` / `model.evaluate(x, y)` / `keras_onnxruntime.make_generate_function`): traces `model.call` or autoregressive `generate_step` loops (`Loop` / `If` subgraphs) on symbolic `ONNXKerasTensor` placeholders into a validated **ONNX opset 18** (`IR v9`) `ModelProto` and executes via `onnxruntime.InferenceSession` across `float32`, `float16`, and `bfloat16`.
+  - **Compiled ONNX mode** (`model.predict(x)` / `model.evaluate(x, y)` / `model.generate()`): traces `model.call` or autoregressive `generate_step` loops (`Loop` / `If` subgraphs) on symbolic `ONNXKerasTensor` placeholders into a validated **ONNX opset 18** (`IR v9`) `ModelProto` and executes via `onnxruntime.InferenceSession` across `float32`, `float16`, and `bfloat16`.
 - **Hardware Execution Providers (GPU & CPU):** Automatically uses `CUDAExecutionProvider` or `DmlExecutionProvider` when `onnxruntime-gpu` or `onnxruntime-directml` is installed (falling back to `CPUExecutionProvider`), with explicit `KERAS_ORT_PROVIDERS` overrides and `with keras.device("cpu"):` / `with keras.device("gpu:0"):` scoping (including opt-in `CoreMLExecutionProvider` on Apple Silicon).
 - **Unlimited Model Size (`> 2 GB` Zero-Copy Weights):** Weight tensors (`>= 1 KB`) are bound directly from memory via `onnxruntime.SessionOptions.add_external_initializers` and `OrtValue`, completely bypassing Protocol Buffers' 2 GB serialization ceiling with **zero temporary files on disk** and **zero per-model hooks in KerasHub**.
 - **Lightweight & Framework-Free:** Requires only `keras`, `numpy`, `scipy`, `onnx`, and `onnxruntime`.
@@ -22,26 +22,25 @@
 
 ```bash
 pip install -U "git+https://github.com/keras-team/keras.git"
-pip install -U "keras-onnxruntime[cpu,kerashub] @ git+https://github.com/keras-team/keras-onnxruntime.git"
-pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
+pip install -U "keras-onnxruntime[cpu] @ git+https://github.com/keras-team/keras-onnxruntime.git"
+pip install -U "git+https://github.com/keras-team/keras-hub.git"
 ```
 
 ### NVIDIA CUDA GPU / Google Colab
 
 ```bash
 pip install -U "git+https://github.com/keras-team/keras.git"
-pip install -U "keras-onnxruntime[gpu,kerashub] @ git+https://github.com/keras-team/keras-onnxruntime.git"
-pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
+pip install -U "keras-onnxruntime[gpu] @ git+https://github.com/keras-team/keras-onnxruntime.git"
+pip install -U "git+https://github.com/keras-team/keras-hub.git"
 ```
 
 > **Note (Google Colab):** If `keras` was already imported in the notebook session before installing, click **Runtime -> Restart session** before running model code.
 
 ## Configuring your backend
 
-Set `KERAS_ALLOW_UNOFFICIAL_BACKEND=1`, then select the backend either with the environment variable `KERAS_BACKEND` or in your local config file at `~/.keras/keras.json`. Example:
+Select the backend either with the environment variable `KERAS_BACKEND` or in your local config file at `~/.keras/keras.json`. Example:
 
 ```
-export KERAS_ALLOW_UNOFFICIAL_BACKEND=1
 export KERAS_BACKEND="onnxruntime"
 ```
 
@@ -50,7 +49,6 @@ In Colab, you can do:
 ```python
 import os
 
-os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
 os.environ["KERAS_BACKEND"] = "onnxruntime"
 
 import keras
@@ -77,7 +75,6 @@ and KerasHub `generate()`. `model.fit()` and `model.train_on_batch()` raise `Not
 ```python
 import os
 
-os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
 os.environ["KERAS_BACKEND"] = "onnxruntime"
 
 import keras
@@ -109,7 +106,6 @@ with keras.device("cpu"):
 ```python
 import os
 
-os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
 os.environ["KERAS_BACKEND"] = "onnxruntime"
 
 import keras_hub
@@ -133,7 +129,6 @@ print(qwen.generate("The capital of France is", max_length=32))
 ```python
 import os
 
-os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
 os.environ["KERAS_BACKEND"] = "onnxruntime"
 
 import keras_hub
@@ -165,7 +160,6 @@ print(response)
 ```python
 import os
 
-os.environ["KERAS_ALLOW_UNOFFICIAL_BACKEND"] = "1"
 os.environ["KERAS_BACKEND"] = "onnxruntime"
 # Set KAGGLE_API_TOKEN (for KGAT_... tokens) or KAGGLE_USERNAME + KAGGLE_KEY
 # after accepting the Gemma 4 license at https://www.kaggle.com/models/keras/gemma4
@@ -233,7 +227,8 @@ import the `keras_onnxruntime` module.
 gh repo clone <your_github_handle>/keras-onnxruntime
 cd keras-onnxruntime
 pip install -U "git+https://github.com/keras-team/keras.git"
-pip install -e ".[cpu,dev,kerashub]"
+pip install -r requirements.txt
+pip install -e .
 pip install -U --no-deps "git+https://github.com/keras-team/keras-hub.git"
 cd ..
 ```
@@ -245,15 +240,15 @@ the other two from the root of the `keras` and `keras-hub` checkouts.
 
 ```bash
 # 1. ONNX Runtime compiler, session, provider & KerasHub parity tests
-KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_BACKEND=onnxruntime pytest tests/
+KERAS_BACKEND=onnxruntime pytest tests/
 
 # 2. Full Keras Core test suite (run from a keras checkout)
-KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_HOME=../keras-onnxruntime/.github/workflows/config \
+KERAS_HOME=../keras-onnxruntime/.github/workflows/config \
   pytest keras -n auto --dist loadfile \
   --ignore keras/src/applications --ignore keras/src/wrappers
 
 # 3. Full KerasHub test suite (run from a keras-hub checkout)
-KERAS_ALLOW_UNOFFICIAL_BACKEND=1 KERAS_BACKEND=onnxruntime \
+KERAS_BACKEND=onnxruntime \
   pytest keras_hub -n auto --dist loadfile \
   -p keras_onnxruntime.pytest_kerashub_plugin
 ```

@@ -19,6 +19,7 @@ from keras_onnxruntime.src.compiler import placeholder
 from keras_onnxruntime.src.compiler import provider_cache_key
 from keras_onnxruntime.src.compiler import resolve_providers
 from keras_onnxruntime.src.compiler import run_session
+from keras_onnxruntime.src.keras_hub import make_generate_function
 
 
 def test_provider_auto_discovery_priority_and_coreml_opt_in(monkeypatch):
@@ -585,7 +586,7 @@ def test_trainer_and_compile_generate_cache_thread_and_exception_safety(
         trace_count[0] += 1
         return t * 2.0 + 1.0
 
-    compiled_gen = keras_onnxruntime.make_generate_function(None, gen_step)
+    compiled_gen = make_generate_function(None, gen_step)
     active_state.tag = "ep_a"
     g1 = compiled_gen(x)
     _ = compiled_gen(x)
@@ -692,7 +693,7 @@ def test_live_cuda_execution_provider_models_dtypes_and_device_scope(
         )
         return out_tokens
 
-    gen_fn = keras_onnxruntime.make_generate_function(None, decode_loop)
+    gen_fn = make_generate_function(None, decode_loop)
     toks = np.array([[1, 2, 3, 4], [10, 20, 30, 40]], dtype="int32")
     got_cuda = gen_fn(toks)
     with keras.device("cpu"):
@@ -708,24 +709,32 @@ def test_importing_keras_onnxruntime_before_keras_avoids_circular_import():
     import subprocess
     import sys
 
-    res = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import keras_onnxruntime, keras; "
-            "assert keras.config.backend() == 'onnxruntime'; "
-            "assert isinstance(keras_onnxruntime.__version__, str)",
-        ],
-        env={
-            **os.environ,
-            "KERAS_ALLOW_UNOFFICIAL_BACKEND": "1",
-            "KERAS_BACKEND": "onnxruntime",
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res.returncode == 0, res.stderr
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k != "KERAS_ALLOW_UNOFFICIAL_BACKEND"
+    }
+    env["KERAS_BACKEND"] = "onnxruntime"
+
+    for snippet in (
+        "import sys, keras_onnxruntime; "
+        "assert 'keras' not in sys.modules; "
+        "assert 'keras_onnxruntime.src' not in sys.modules; "
+        "assert isinstance(keras_onnxruntime.__version__, str); "
+        "import keras; "
+        "assert keras.config.backend() == 'onnxruntime'",
+        "import keras, keras_onnxruntime; "
+        "assert keras.config.backend() == 'onnxruntime'; "
+        "assert keras_onnxruntime.get_execution_providers()",
+    ):
+        res = subprocess.run(
+            [sys.executable, "-c", snippet],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr
 
 
 def test_missing_onnxruntime_raises_install_extras_hint(monkeypatch):
