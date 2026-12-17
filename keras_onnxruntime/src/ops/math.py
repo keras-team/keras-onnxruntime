@@ -3,10 +3,9 @@ import scipy.special
 
 from keras.src.backend.common import dtypes
 from keras.src.backend.common import standardize_dtype
-
-from ..compiler import tensor as tracing
-from . import core
-from . import numpy as numpy_ops
+from keras_onnxruntime.src.compiler import tracing
+from keras_onnxruntime.src.ops import core
+from keras_onnxruntime.src.ops import numpy as numpy_ops
 
 
 def top_k(x, k, sorted=True, is_stable=True):
@@ -1180,7 +1179,7 @@ def erfinv(x):
 
 
 def logdet(x):
-    from . import linalg as linalg_ops
+    from keras_onnxruntime.src.ops import linalg as linalg_ops
 
     return linalg_ops.slogdet(x)[1]
 

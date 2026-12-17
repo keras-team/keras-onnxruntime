@@ -21,8 +21,7 @@ from keras_onnxruntime.src.compiler import build_session
 from keras_onnxruntime.src.compiler import placeholder
 from keras_onnxruntime.src.compiler import run_session
 from keras_onnxruntime.src.compiler.builder import _build_model
-
-from .tracing import run_graph
+from tests.tracing import run_graph
 
 BF16 = ml_dtypes.bfloat16
 

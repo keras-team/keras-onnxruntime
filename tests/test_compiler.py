@@ -17,9 +17,8 @@ from keras_onnxruntime.src.compiler import placeholder
 from keras_onnxruntime.src.compiler import run_session
 from keras_onnxruntime.src.ops import nn as nn_ops
 from keras_onnxruntime.src.ops import numpy as numpy_ops
-
-from .tracing import run_graph
-from .tracing import run_traced
+from tests.tracing import run_graph
+from tests.tracing import run_traced
 
 
 def test_graph_outputs_can_be_inputs_constants_and_duplicates():
@@ -150,7 +149,7 @@ def test_opset18_dtype_guardrail_never_leaks_to_runtime_error(name, dtype):
 
 
 def test_unsupported_traced_dtypes_and_arguments_name_op_and_dtype():
-    from keras_onnxruntime.src.compiler import tensor as tracing_mod
+    from keras_onnxruntime.src.compiler import tracing as tracing_mod
 
     with pytest.raises(NotImplementedError, match="`Relu`.*uint32"):
         ops.relu(placeholder((None, 3), "uint32"))
@@ -1476,7 +1475,7 @@ def test_pr_d_nn_core_and_random_ops_eager_and_traced():
 
 
 def test_pr_d_review_regressions(monkeypatch):
-    from keras_onnxruntime.src.compiler import tensor as compiler_tensor
+    from keras_onnxruntime.src.compiler import tracing as compiler_tensor
 
     assert {"associative_scan", "map", "scan", "vectorized_map"}.issubset(
         set(backend_ops.__all__)

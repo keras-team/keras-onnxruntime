@@ -9,15 +9,14 @@ from keras.src.backend.common import is_int_dtype
 from keras.src.backend.common import standardize_data_format
 from keras.src.backend.common import standardize_dtype
 from keras.src.random.seed_generator import draw_seed
-
-from .. import random as random_ops
-from ..compiler import build_session
-from ..compiler import placeholder
-from ..compiler import run_session
-from ..compiler import tensor as tracing
-from . import core
-from . import nn as nn_ops
-from . import numpy as numpy_ops
+from keras_onnxruntime.src import random as random_ops
+from keras_onnxruntime.src.compiler import build_session
+from keras_onnxruntime.src.compiler import placeholder
+from keras_onnxruntime.src.compiler import run_session
+from keras_onnxruntime.src.compiler import tracing
+from keras_onnxruntime.src.ops import core
+from keras_onnxruntime.src.ops import nn as nn_ops
+from keras_onnxruntime.src.ops import numpy as numpy_ops
 
 RESIZE_INTERPOLATIONS = (
     "bilinear",

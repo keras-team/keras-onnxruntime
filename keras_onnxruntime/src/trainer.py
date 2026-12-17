@@ -14,18 +14,17 @@ from keras.src.trainers.epoch_iterator import EpochIterator
 from keras.src.trainers.trainer import BaseTrainer
 from keras.src.utils import traceback_utils
 from keras.src.utils.python_utils import pythonify_logs
-
-from .compiler import build_session
-from .compiler import placeholder
-from .compiler import provider_cache_key
-from .compiler import resolve_providers
-from .compiler import run_session
-from .ops.core import cap_to_32bit
-from .ops.core import convert_to_numpy
-from .ops.core import convert_to_tensor
-from .ops.core import is_tensor
-from .tensor import ONNXTensor
-from .variable import assignment_count
+from keras_onnxruntime.src.compiler import build_session
+from keras_onnxruntime.src.compiler import placeholder
+from keras_onnxruntime.src.compiler import provider_cache_key
+from keras_onnxruntime.src.compiler import resolve_providers
+from keras_onnxruntime.src.compiler import run_session
+from keras_onnxruntime.src.ops.core import cap_to_32bit
+from keras_onnxruntime.src.ops.core import convert_to_numpy
+from keras_onnxruntime.src.ops.core import convert_to_tensor
+from keras_onnxruntime.src.ops.core import is_tensor
+from keras_onnxruntime.src.tensor import ONNXTensor
+from keras_onnxruntime.src.variable import assignment_count
 
 
 class _LeafSpec:
@@ -143,7 +142,7 @@ class Trainer(BaseTrainer):
 
     def _build_ort_bundle(self, x, arrays, resolved_providers):
         """Traces the model and builds an isolated session bundle."""
-        from .compiler.tensor import tracing_scope
+        from keras_onnxruntime.src.compiler.tracing import tracing_scope
 
         placeholders = [
             placeholder((None,) + a.shape[1:] if a.ndim else (), a.dtype)

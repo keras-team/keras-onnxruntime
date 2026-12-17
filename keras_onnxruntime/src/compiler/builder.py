@@ -9,14 +9,13 @@ from onnx import helper
 from onnx import numpy_helper
 
 from keras.src.backend.common import standardize_dtype
-
-from .providers import effective_ort_providers
-from .providers import require_onnxruntime
-from .providers import resolve_providers
-from .tensor import SubgraphSpec
-from .tensor import constant
-from .tensor import is_symbolic
-from .tensor import to_onnx_dtype
+from keras_onnxruntime.src.compiler.providers import effective_ort_providers
+from keras_onnxruntime.src.compiler.providers import require_onnxruntime
+from keras_onnxruntime.src.compiler.providers import resolve_providers
+from keras_onnxruntime.src.compiler.tracing import SubgraphSpec
+from keras_onnxruntime.src.compiler.tracing import constant
+from keras_onnxruntime.src.compiler.tracing import is_symbolic
+from keras_onnxruntime.src.compiler.tracing import to_onnx_dtype
 
 OPSET_VERSION = 18
 IR_VERSION = 9
