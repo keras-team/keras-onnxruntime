@@ -1,13 +1,12 @@
 import numpy as np
 
 from keras.src.backend.common.variables import Variable as KerasVariable
-
-from .compiler import tensor as tracing
-from .compiler.tensor import pause_tracing_scope
-from .compiler.tensor import to_numpy_dtype
-from .ops.core import cap_to_32bit
-from .ops.core import convert_to_tensor
-from .tensor import ONNXTensor
+from keras_onnxruntime.src.compiler import tracing
+from keras_onnxruntime.src.compiler.tracing import pause_tracing_scope
+from keras_onnxruntime.src.compiler.tracing import to_numpy_dtype
+from keras_onnxruntime.src.ops.core import cap_to_32bit
+from keras_onnxruntime.src.ops.core import convert_to_tensor
+from keras_onnxruntime.src.tensor import ONNXTensor
 
 # Bumped on every initialization or assignment to any variable.
 _ASSIGNMENT_COUNT = 0

@@ -8,16 +8,15 @@ import numpy as np
 from keras.src import tree
 from keras.src.backend.common import standardize_dtype
 from keras.src.backend.common.stateless_scope import StatelessScope
-
-from .compiler import build_session
-from .compiler import placeholder
-from .compiler import provider_cache_key
-from .compiler import resolve_providers
-from .compiler import run_session
-from .ops.core import convert_to_tensor
-from .ops.core import is_tensor
-from .tensor import ONNXTensor
-from .variable import assignment_count
+from keras_onnxruntime.src.compiler import build_session
+from keras_onnxruntime.src.compiler import placeholder
+from keras_onnxruntime.src.compiler import provider_cache_key
+from keras_onnxruntime.src.compiler import resolve_providers
+from keras_onnxruntime.src.compiler import run_session
+from keras_onnxruntime.src.ops.core import convert_to_tensor
+from keras_onnxruntime.src.ops.core import is_tensor
+from keras_onnxruntime.src.tensor import ONNXTensor
+from keras_onnxruntime.src.variable import assignment_count
 
 
 def _is_dynamic_tensor_leaf(value):
@@ -126,7 +125,7 @@ def make_generate_function(model, generate_step, static_argnames=()):
     decode loops (`ops.while_loop`, `ops.fori_loop`, `ops.cond`) into a single
     zero-copy ONNX graph without any model-specific branching.
     """
-    from .compiler.tensor import tracing_scope
+    from keras_onnxruntime.src.compiler.tracing import tracing_scope
 
     if getattr(model, "run_eagerly", False):
         return generate_step

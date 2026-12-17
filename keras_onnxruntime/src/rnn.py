@@ -1,11 +1,10 @@
 import sys
 
 from keras.src import tree
-
-from .compiler import is_symbolic
-from .ops import core
-from .ops import numpy as numpy_ops
-from .tensor import wrap_module_eager_outputs
+from keras_onnxruntime.src.compiler import is_symbolic
+from keras_onnxruntime.src.ops import core
+from keras_onnxruntime.src.ops import numpy as numpy_ops
+from keras_onnxruntime.src.tensor import wrap_module_eager_outputs
 
 
 def _swap_batch_timestep(x):

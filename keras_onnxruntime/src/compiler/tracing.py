@@ -16,9 +16,8 @@ from keras.src.backend.common import KerasVariable
 from keras.src.backend.common import standardize_dtype
 from keras.src.backend.common.stateless_scope import get_stateless_scope
 from keras.src.backend.common.stateless_scope import in_stateless_scope
-
-from ..tensor import _TensorOpsMixin
-from ..tensor import to_numpy_dtype
+from keras_onnxruntime.src.tensor import _TensorOpsMixin
+from keras_onnxruntime.src.tensor import to_numpy_dtype
 
 _NEXT_NODE_UID = 0
 _TRACING_DEPTH = 0
@@ -1165,7 +1164,7 @@ def emit_shape(x):
 
 
 def _uses_cuda_ep():
-    from . import providers
+    from keras_onnxruntime.src.compiler import providers
 
     try:
         resolved = providers.resolve_providers()

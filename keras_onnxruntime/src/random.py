@@ -10,11 +10,10 @@ from keras.src.backend.config import floatx
 from keras.src.random.seed_generator import SeedGenerator  # noqa: F401
 from keras.src.random.seed_generator import draw_seed
 from keras.src.random.seed_generator import make_default_seed  # noqa: F401
-
-from .compiler import tensor as tracing
-from .ops import core
-from .ops import numpy as numpy_ops
-from .tensor import wrap_module_eager_outputs
+from keras_onnxruntime.src.compiler import tracing
+from keras_onnxruntime.src.ops import core
+from keras_onnxruntime.src.ops import numpy as numpy_ops
+from keras_onnxruntime.src.tensor import wrap_module_eager_outputs
 
 
 def seed_dtype():
@@ -118,7 +117,7 @@ def truncated_normal(shape, mean=0.0, stddev=1.0, dtype=None, seed=None):
         # Phi(-2) = 0.02275013194817921, Phi(2) = 0.9772498680518208,
         # Z = sqrt(2) * erfinv(2 * u - 1). Approximate erfinv via Winitzki
         # + two Halley/Newton steps in float32 for machine accuracy on [-2, 2].
-        from .ops import math as math_ops
+        from keras_onnxruntime.src.ops import math as math_ops
 
         comp_dt = "float32" if dtype in ("bfloat16", "float16") else dtype
         u = uniform(

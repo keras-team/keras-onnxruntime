@@ -4,10 +4,9 @@ import scipy.linalg as sl
 from keras.src.backend.common import dtypes
 from keras.src.backend.common import standardize_dtype
 from keras.src.backend.common.backend_utils import standardize_axis_for_numpy
-
-from ..compiler import tensor as tracing
-from . import core
-from . import numpy as numpy_ops
+from keras_onnxruntime.src.compiler import tracing
+from keras_onnxruntime.src.ops import core
+from keras_onnxruntime.src.ops import numpy as numpy_ops
 
 
 def _require_eager(op_name, *xs):

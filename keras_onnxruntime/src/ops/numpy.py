@@ -8,11 +8,10 @@ from keras.src.backend.common import dtypes
 from keras.src.backend.common import standardize_dtype
 from keras.src.backend.common.backend_utils import canonicalize_axis
 from keras.src.backend.config import floatx
-
-from ..compiler import tensor as tracing
-from ..tensor import ONNXTensor
-from ..tensor import wrap_eager_arrays
-from . import core
+from keras_onnxruntime.src.compiler import tracing
+from keras_onnxruntime.src.ops import core
+from keras_onnxruntime.src.tensor import ONNXTensor
+from keras_onnxruntime.src.tensor import wrap_eager_arrays
 
 # Every op computes with NumPy for concrete inputs and records ONNX nodes when
 # any input is a symbolic `ONNXKerasTensor`.
@@ -2832,7 +2831,7 @@ def geomspace(start, stop, num=50, endpoint=True, dtype=None, axis=0):
 
 
 def slogdet(x):
-    from . import linalg as linalg_ops
+    from keras_onnxruntime.src.ops import linalg as linalg_ops
 
     return linalg_ops.slogdet(x)
 

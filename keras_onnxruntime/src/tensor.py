@@ -315,7 +315,7 @@ class ONNXTensor(_TensorOpsMixin):
 
     def __getitem__(self, key):
         if _contains_symbolic(key):
-            from keras_onnxruntime.src.compiler import tensor as tracing
+            from keras_onnxruntime.src.compiler import tracing
 
             sym_self = tracing.emit(
                 "Identity",

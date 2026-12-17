@@ -14,9 +14,8 @@ from keras.src.backend.common.dtypes import BIT64_TO_BIT32_DTYPE
 from keras.src.backend.common.keras_tensor import KerasTensor
 from keras.src.backend.common.stateless_scope import StatelessScope
 from keras.src.backend.common.symbolic_scope import SymbolicScope
-
-from ..compiler import tensor as tracing
-from ..tensor import ONNXTensor
+from keras_onnxruntime.src.compiler import tracing
+from keras_onnxruntime.src.tensor import ONNXTensor
 
 
 def _is_keras_tensor(x):
@@ -185,7 +184,7 @@ def slice(inputs, start_indices, shape):
         ]
         return tracing.emit_slice(x, starts, ends, range(ndim), spec)
 
-    from . import numpy as numpy_ops
+    from keras_onnxruntime.src.ops import numpy as numpy_ops
 
     if tracing.is_symbolic(start_indices):
         if start_indices.ndim != 1 or (
@@ -273,7 +272,7 @@ def slice_update(inputs, start_indices, updates):
         out[tuple(slices)] = upd
         return out
 
-    from . import numpy as numpy_ops
+    from keras_onnxruntime.src.ops import numpy as numpy_ops
 
     x_t = inputs if tracing.is_symbolic(inputs) else convert_to_tensor(inputs)
     x_dtype = (
@@ -422,8 +421,7 @@ def _has_symbolic_leaf(*structures):
 
 def _emit_loop(trip_count, init_cond, init_struct, trace_step_fn, loop_name):
     from keras.src.backend.common import standardize_dtype
-
-    from . import numpy as numpy_ops
+    from keras_onnxruntime.src.ops import numpy as numpy_ops
 
     flat_init = [
         v if tracing.is_symbolic(v) else convert_to_tensor(v)
@@ -603,7 +601,7 @@ def while_loop(cond, body, loop_vars, maximum_iterations=None):
         or _has_symbolic_leaf(loop_vars, maximum_iterations)
         or _callable_captures_symbolic(cond, body)
     ):
-        from . import numpy as numpy_ops
+        from keras_onnxruntime.src.ops import numpy as numpy_ops
 
         if maximum_iterations is None:
             trip_count = tracing.constant(np.iinfo(np.int64).max, "int64")
@@ -651,7 +649,7 @@ def while_loop(cond, body, loop_vars, maximum_iterations=None):
 
 def cond(pred, true_fn, false_fn):
     if tracing.is_symbolic(pred):
-        from . import numpy as numpy_ops
+        from keras_onnxruntime.src.ops import numpy as numpy_ops
 
         cond_b = numpy_ops.reshape(tracing.as_input(pred, "bool"), ())
         t_start = tracing.current_node_uid()
@@ -768,7 +766,7 @@ def remat(f):
 
 def unstack(x, num=None, axis=0):
     if tracing.is_symbolic(x):
-        from . import numpy as numpy_ops
+        from keras_onnxruntime.src.ops import numpy as numpy_ops
 
         ax = axis if axis >= 0 else x.ndim + axis
         n = x.shape[ax] if num is None else int(num)
@@ -791,7 +789,7 @@ def fori_loop(lower, upper, body_fun, init_val):
         or _has_symbolic_leaf(lower, upper, init_val)
         or _callable_captures_symbolic(body_fun)
     ):
-        from . import numpy as numpy_ops
+        from keras_onnxruntime.src.ops import numpy as numpy_ops
 
         init_tensors = tree.map_structure(
             lambda v: v if tracing.is_symbolic(v) else convert_to_tensor(v),
@@ -816,7 +814,7 @@ def fori_loop(lower, upper, body_fun, init_val):
 
 
 def scatter(indices, values, shape):
-    from . import numpy as numpy_ops
+    from keras_onnxruntime.src.ops import numpy as numpy_ops
 
     dims = numpy_ops._unpack_dims(shape)
     if tracing.any_symbolic(indices, values, dims):
@@ -885,7 +883,7 @@ def scatter_update(inputs, indices, updates, reduction=None):
     if reduction not in red_map:
         raise ValueError(f"Unsupported reduction: {reduction}")
     if tracing.any_symbolic(inputs, indices, updates):
-        from . import numpy as numpy_ops
+        from keras_onnxruntime.src.ops import numpy as numpy_ops
 
         in_t = (
             inputs if tracing.is_symbolic(inputs) else convert_to_tensor(inputs)
@@ -942,7 +940,7 @@ def switch(index, branches, *operands):
     if n == 1:
         return branches[0](*operands)
     if tracing.is_symbolic(index):
-        from . import numpy as numpy_ops
+        from keras_onnxruntime.src.ops import numpy as numpy_ops
 
         idx_i32 = numpy_ops.clip(cast(index, "int32"), 0, n - 1)
 
@@ -968,15 +966,16 @@ def stop_gradient(variable):
 
 
 def device_scope(device_name):
-    from ..compiler.providers import device_scope as _provider_device_scope
+    from keras_onnxruntime.src.compiler.providers import (
+        device_scope as _provider_device_scope,
+    )
 
     return _provider_device_scope(device_name)
 
 
 def scan(f, init, xs=None, length=None, reverse=False, unroll=1):
     from keras.src.backend.common.backend_utils import empty_scan_ys_spec
-
-    from . import numpy as numpy_ops
+    from keras_onnxruntime.src.ops import numpy as numpy_ops
 
     if not callable(f):
         raise TypeError(f"`f` should be a callable. Received: f={f}")
@@ -1165,7 +1164,7 @@ def map(f, xs):
 
 
 def vectorized_map(function, elements):
-    from . import numpy as numpy_ops
+    from keras_onnxruntime.src.ops import numpy as numpy_ops
 
     if (
         tracing.in_tracing_scope()
@@ -1211,8 +1210,7 @@ def vectorized_map(function, elements):
 
 def associative_scan(f, elems, reverse=False, axis=0):
     from keras.src.backend.common.backend_utils import canonicalize_axis
-
-    from . import numpy as numpy_ops
+    from keras_onnxruntime.src.ops import numpy as numpy_ops
 
     if not callable(f):
         raise TypeError(f"`f` should be a callable. Received: f={f}")

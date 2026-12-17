@@ -12,7 +12,7 @@ import pytest
 
 import keras
 from keras_onnxruntime.src.compiler.builder import build_model
-from keras_onnxruntime.src.compiler.tensor import placeholder
+from keras_onnxruntime.src.compiler.tracing import placeholder
 
 keras_hub = pytest.importorskip("keras_hub")
 
